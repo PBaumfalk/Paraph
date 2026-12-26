@@ -35,7 +35,7 @@ Variablen, die Paraph **direkt** aus der Umgebung liest, kennen die `_FILE`-Vari
 | `MAX_PAGES` | `500` | Höchstzahl Seiten je Dokument. |
 | `SETUP_CODE` | – | Einrichtungscode für `/setup`. Fehlt er, erzeugt Paraph einen, speichert ihn in der Datenbank und schreibt ihn ins Protokoll. Nach der Einrichtung wirkungslos. |
 
-Unabhängig von `MAX_UPLOAD_MB` gelten feste Grenzen je Anfrage: 60 MB beim Anlegen eines Vorgangs und beim Hinzufügen von Dokumenten über die API sowie bei der Siegelprüfung, 12 MB für Anhänge auf der Signaturseite, 10 MB für den Massenversand aus einer Vorlage, 3 MB für Unterschriftsbilder und Logos, sonst 2 MB.
+Unabhängig von `MAX_UPLOAD_MB` gelten feste Grenzen je Anfrage: 60 MB beim Anlegen eines Vorgangs und beim Hinzufügen von Dokumenten über die API sowie bei der Siegelprüfung, 12 MB für Anhänge auf der Signaturseite, 10 MB für den Massenversand aus einer Vorlage, für `/mcp` eine Datei mit `MAX_UPLOAD_MB` in Base64 plus 1 MB, 3 MB für Unterschriftsbilder und Logos, sonst 2 MB.
 
 ## Hauptschlüssel
 
@@ -239,6 +239,7 @@ Einzelheiten: [Kapitel 13](13-sicherung-und-updates.md).
 | Variable | Standard | Zweck |
 |---|---|---|
 | `MCP_ENABLED` | aus | Schaltet den MCP-Server unter `<APP_URL>/mcp` und den zugehörigen OAuth-Autorisierungsserver ein (`/oauth/…`, `/.well-known/oauth-…`). KI-Assistenten wie Claude verbinden sich damit als Connector, mit den Rechten der angemeldeten Person; schreiben dürfen sie nur Entwürfe. Aus: Alle diese Pfade antworten mit 404. Einzelheiten, öffentlich nötige Pfade und Sicherheitsmodell: [Kapitel 19](19-ki-assistenten-mcp.md). |
+| `MCP_REDIRECT_URIS` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback` | Freigegebene Rücksprungadressen für MCP-Clients, kommagetrennt. Ein Eintrag gilt exakt; endet er auf `/`, gilt er als Präfix auf derselben Herkunft. Nur `https://`. Ein gesetzter Wert ersetzt die Vorgabe (Claude-Adressen bei Bedarf mit aufführen). Lokale Anwendungen (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) sind immer erlaubt. Schützt davor, dass sich eine fremde Anwendung als „Claude“ ausgibt und den Anmeldecode an sich selbst umleitet. Einzelheiten: [Kapitel 19](19-ki-assistenten-mcp.md#welche-anwendungen-sich-verbinden-dürfen). |
 
 ## Monitoring
 

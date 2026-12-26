@@ -34,6 +34,21 @@ Nicht möglich sind Versenden, Erinnern, Widerrufen und Löschen. Jeder Entwurf 
 
 `APP_URL` muss die öffentliche HTTPS-Adresse sein, unter der Claude Paraph erreicht. Der MCP-Server läuft nur unter `APP_URL`, nicht unter den eigenen Domains einzelner Organisationen (siehe [Kapitel 11](11-installation.md#eine-eigene-domain-je-organisation-einrichten)).
 
+### Welche Anwendungen sich verbinden dürfen
+
+Jede Anwendung registriert sich selbst und nennt dabei ihren Namen und ihre Rücksprungadresse; dorthin schickt Paraph nach der Zustimmung den Anmeldecode. Den Namen kann sich jeder aussuchen, auch „Claude“. Deshalb nimmt Paraph nur freigegebene Rücksprungadressen an:
+
+- ab Werk die Adressen von Claude: `https://claude.ai/api/mcp/auth_callback` und `https://claude.com/api/mcp/auth_callback`,
+- immer: Anwendungen auf dem eigenen Rechner (`http://localhost`, `http://127.0.0.1`, `http://[::1]`, beliebiger Port), etwa Claude Code.
+
+Für andere MCP-Clients tragen Sie deren Rücksprungadresse in `MCP_REDIRECT_URIS` ein ([Kapitel 12](12-konfiguration.md#ki-assistenten-mcp)). Die Liste ersetzt die Vorgabe; wer Claude weiter nutzen will, führt dessen Adressen mit auf:
+
+```env
+MCP_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://client.example/oauth/
+```
+
+Ein Eintrag gilt genau so, wie er dasteht. Endet er auf `/`, gilt er als Präfix: Erlaubt sind dann alle Adressen darunter auf derselben Herkunft. Wird die Liste später enger gefasst, scheitern auch bereits registrierte Anwendungen mit nicht mehr freigegebener Adresse beim nächsten Verbinden.
+
 ## Reverse Proxy: Diese Pfade müssen öffentlich sein
 
 Claude ruft Paraph aus dem Internet auf, nicht aus Ihrem Netz. Beschränken Sie die Verwaltung auf das interne Netz ([Kapitel 11](11-installation.md#öffentlich-nötige-pfade)), geben Sie zusätzlich frei:
@@ -56,7 +71,7 @@ In claude.ai, Claude Desktop oder Cowork:
 1. **Einstellungen → Connectors → Benutzerdefinierten Connector hinzufügen** wählen. In Team- und Enterprise-Organisationen legt das die Organisationsverwaltung von Claude an; die einzelnen Personen verbinden sich danach selbst.
 2. Name: `Paraph`. URL: `https://<Ihre Domain>/mcp`. Weitere Angaben (Client-ID, Secret) sind nicht nötig; Claude registriert sich selbst.
 3. **Verbinden** wählen. Es öffnet sich die Anmeldung von Paraph (SSO oder Passwort).
-4. Die Zustimmungsseite nennt die Anwendung, Ihr Konto, die Organisation und was erlaubt wird. **Zulassen** wählen.
+4. Die Zustimmungsseite nennt oben hervorgehoben die Rücksprungadresse (bei Claude `claude.ai`), dazu die Anwendung, Ihr Konto, die Organisation und was erlaubt wird. **Zulassen** nur wählen, wenn Sie die Verbindung gerade selbst gestartet haben und die Adresse stimmt.
 
 Danach stehen die Werkzeuge im Chat bereit. Beispiel: „Welche Vorgänge warten noch auf eine Unterschrift?“ oder „Lege aus der Vorlage Arbeitsvertrag einen Entwurf für die neue Kollegin an.“
 
@@ -101,21 +116,24 @@ Ein Assistent sieht nur die Werkzeuge, die sein Zugang benutzen darf.
 
 ## Sicherheitsmodell
 
-- **Anmeldung:** OAuth 2.1 mit PKCE (S256). Claude registriert sich selbst als öffentlicher Client (ohne Secret). Rücksprungadressen müssen `https://` sein oder auf `localhost`/`127.0.0.1` zeigen.
+- **Anmeldung:** OAuth 2.1 mit PKCE (S256). Claude registriert sich selbst als öffentlicher Client (ohne Secret). Rücksprungadressen nur aus `MCP_REDIRECT_URIS` (ab Werk Claude) oder auf dem eigenen Rechner (`localhost`, `127.0.0.1`). Steuer- und Formatzeichen (etwa zur Umkehr der Schreibrichtung) entfernt Paraph aus dem Namen der Anwendung.
 - **Rechte:** Ein Zugang gehört genau einer Person in genau einer Organisation. Wirksam ist bei jedem Aufruf die **aktuelle Rolle** der Person geschnitten mit den beim Zustimmen erteilten Berechtigungen. Die Rolle „Nur lesen“ erteilt nur Leserechte, auch wenn mehr angefragt wird. Mitglieder sehen wie in der Oberfläche je nach Einstellung nur eigene Vorgänge.
-- **Sofort wirksam:** Wird eine Person gesperrt, aus der Organisation entfernt oder herabgestuft, gilt das ab dem nächsten Aufruf.
+- **Sofort wirksam:** Wird eine Person herabgestuft, gilt das ab dem nächsten Aufruf.
+- **Endet mit der Kontowiederherstellung:** Alle Zugänge einer Person werden widerrufen, wenn sie ihr Passwort ändert oder über einen Rücksetzlink neu setzt, „Alle anderen Geräte abmelden“ wählt, die Instanzverwaltung das Konto sperrt oder die Zwei-Faktor-Anmeldung zurücksetzt. Wird sie aus einer Organisation entfernt, enden ihre Zugänge in dieser Organisation. Entsperren oder eine erneute Einladung belebt alte Zugänge nicht wieder; die Anwendung muss sich neu verbinden.
 - **Nur Entwürfe:** Kein Werkzeug versendet, erinnert, widerruft oder löscht. Instanzverwaltung ist über einen Zugang nie möglich.
-- **Tokens:** Zugriffstoken gelten eine Stunde, Erneuerungstoken 30 Tage und werden bei jeder Erneuerung ausgetauscht. Wird ein bereits benutztes Erneuerungstoken oder ein bereits eingelöster Code noch einmal vorgelegt, widerruft Paraph den ganzen Zugang. Paraph speichert Codes und Tokens nur als Hash. OAuth-Tokens gelten nur für `/mcp`, nicht für die REST-API.
+- **Tokens:** Zugriffstoken gelten eine Stunde, Erneuerungstoken 30 Tage und werden bei jeder Erneuerung ausgetauscht. Ein Zugang, der 30 Tage lang nicht erneuert wird, endet damit von selbst. Wird ein bereits eingelöster Code noch einmal vorgelegt, widerruft Paraph den ganzen Zugang. Dasselbe gilt für ein bereits benutztes Erneuerungstoken, mit einer Ausnahme: Kommt es innerhalb von 30 Sekunden erneut und ist sein Nachfolger noch unbenutzt, liefert Paraph dasselbe Nachfolger-Paar noch einmal (Wiederholung nach einem Netzfehler). Paraph speichert Codes und Tokens nur als Hash; das Nachfolger-Paar liegt für diese 30 Sekunden verschlüsselt vor. OAuth-Tokens gelten nur für `/mcp`, nicht für die REST-API.
+- **Begrenzung:** `/mcp` prüft das Token, bevor es den Inhalt einer Anfrage liest. Ohne gültiges Token antwortet es sofort mit 401 und erlaubt je IP höchstens 20 Anfragen pro Minute; mit gültigem Token sind es 120 pro Minute je Zugang bzw. API-Schlüssel. Eine Anfrage darf höchstens so groß sein wie eine Datei mit `MAX_UPLOAD_MB` in Base64 plus 1 MB.
 - **Nachvollziehbar:** Entwürfe tragen im Audit-Trail die Person als Urheber. Zustimmung, Verbindung, angelegte Entwürfe, Downloads und Widerruf stehen im Aktivitätsprotokoll.
 
 ## Verbundene Anwendungen verwalten
 
 Unter **Einstellungen → Profil und Sicherheit → Verbundene Anwendungen** sieht jede Person ihre Zugänge (Anwendung, Berechtigungen, Organisation, verbunden seit, zuletzt genutzt) und kann sie widerrufen. Inhaber und Administration sehen zusätzlich alle Zugänge der Organisation und können jeden davon widerrufen. Dort steht auch die Adresse für den Connector.
 
-Abgelaufene Codes und Tokens räumt die regelmäßige Wartung (alle sechs Stunden) auf. Zugänge ohne gültiges Erneuerungstoken gelten als beendet; registrierte Anwendungen ohne Zugang und ohne Nutzung werden nach 30 Tagen gelöscht.
+Abgelaufene Codes und Tokens räumt die regelmäßige Wartung (alle sechs Stunden) auf. Zugänge ohne gültiges Erneuerungstoken, also auch solche, die 30 Tage lang nicht genutzt wurden, gelten als beendet und verschwinden aus der Liste; registrierte Anwendungen ohne Zugang und ohne Nutzung werden nach 30 Tagen gelöscht.
 
 ## Grenzen
 
+- Ein Zugang hält ohne Nutzung 30 Tage. Danach muss sich die Anwendung neu verbinden.
 - Dateien über 10 MB und Antworten über 100 KB Text gibt der MCP-Server nicht aus. Der Assistent erhält dann einen Hinweis und den Link in die Oberfläche.
 - Der Server ist zustandslos: nur `POST /mcp`, kein Ereignisstrom (`GET`) und keine Sitzungen.
 - Nur unter `APP_URL`, nicht unter eigenen Domains der Organisationen.
@@ -129,7 +147,7 @@ Abgelaufene Codes und Tokens räumt die regelmäßige Wartung (alle sechs Stunde
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 (Authorization Server Metadata) |
 | `POST /oauth/register` | RFC 7591 (dynamische Registrierung), höchstens 10 je Stunde und IP |
 | `GET`/`POST /oauth/authorize` | OAuth 2.1, PKCE nach RFC 7636, `iss` im Rücksprung nach RFC 9207 |
-| `POST /oauth/token` | `authorization_code` und `refresh_token`; `resource` nach RFC 8707 wird geprüft |
+| `POST /oauth/token` | `authorization_code` und `refresh_token` (beide mit `client_id`); `resource` nach RFC 8707 wird geprüft |
 | `POST /oauth/revoke` | RFC 7009 |
 | `POST /mcp` | MCP Streamable HTTP; ohne gültiges Token 401 mit `WWW-Authenticate: Bearer resource_metadata="…"` |
 

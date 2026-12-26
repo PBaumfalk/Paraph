@@ -73,6 +73,8 @@ Sitzungen enden außerdem automatisch, wenn
 - eine Instanz-Administration das Konto sperrt oder Zwei-Faktor zurücksetzt (alle Sitzungen),
 - die Person aus einer Organisation entfernt wird (Sitzungen in dieser Organisation).
 
+In all diesen Fällen enden auch die Zugänge verbundener Anwendungen wie Claude ([Kapitel 19](19-ki-assistenten-mcp.md#sicherheitsmodell)), ebenso mit „Alle anderen Geräte abmelden“.
+
 ## Ein vergessenes Passwort zurücksetzen
 
 **Selbst:** Auf der Anmeldeseite „Passwort vergessen?“ wählen, E-Mail-Adresse eingeben, „Link anfordern“ klicken. Paraph antwortet immer gleich („Falls ein Konto existiert, ist eine E-Mail mit einem Link unterwegs.“), damit niemand testen kann, welche Adressen ein Konto haben. Der Link ist 60 Minuten gültig und nur einmal verwendbar. Unter „Neues Passwort“ das neue Passwort eingeben und „Passwort speichern“ klicken.

@@ -26,7 +26,12 @@ Konfiguration zwischen Versionen ändern; `update.sh` migriert die Daten.
   Wiederverwendungserkennung, Widerruf (RFC 7009), `resource`-Prüfung
   (RFC 8707), `iss` im Rücksprung. Rechte = aktuelle Rolle in der
   Organisation ∩ erteilte Berechtigungen, bei jedem Aufruf neu geprüft.
-  API-Schlüssel funktionieren an `/mcp` ebenfalls.
+  API-Schlüssel funktionieren an `/mcp` ebenfalls. Rücksprungadressen nur aus
+  `MCP_REDIRECT_URIS` (ab Werk die von Claude) und von `localhost`.
+  Passwortänderung und -rücksetzung, „Alle anderen Geräte abmelden“, Sperre,
+  Zwei-Faktor-Rücksetzung und Entfernen aus der Organisation beenden alle
+  Zugänge der Person. `/mcp` prüft das Token vor dem Lesen der Anfrage und
+  begrenzt Anfragen ohne gültiges Token je IP.
 - **Einstellungen → Profil und Sicherheit → Verbundene Anwendungen:**
   eigene Zugänge ansehen und widerrufen; Inhaber und Administration sehen und
   widerrufen alle Zugänge der Organisation. REST: `GET`/`DELETE
