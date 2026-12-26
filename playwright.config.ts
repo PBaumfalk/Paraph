@@ -26,6 +26,7 @@ export default defineConfig({
       SETUP_CODE: 'e2e-setup-code',
       LOG_LEVEL: 'warn',
       BACKUP_INTERVAL_HOURS: '0',
+      MCP_ENABLED: 'true',
     },
   },
   projects: [

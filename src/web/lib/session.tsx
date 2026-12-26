@@ -20,7 +20,7 @@ export interface Me {
   principal: { kind: 'user'; id: string; name: string; email: string; role: string; instance_admin: boolean };
   org: { id: string; name: string; slug: string; branding: any; settings: any; custom_domain: string | null };
   permissions: string[];
-  features: { smtp: boolean; office_conversion: boolean; sms: boolean; qes: null | { name: string; verified: boolean }; timestamp_authority: string | null; oidc: boolean };
+  features: { smtp: boolean; office_conversion: boolean; sms: boolean; qes: null | { name: string; verified: boolean }; timestamp_authority: string | null; oidc: boolean; mcp?: { url: string } | null };
 }
 
 const Ctx = createContext<{ auth: AuthState; me: Me | null; refresh: () => Promise<void> } | null>(null);

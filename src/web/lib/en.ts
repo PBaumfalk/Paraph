@@ -859,4 +859,18 @@ export const EN: Record<string, string> = {
   'Office-Umwandlung (Gotenberg)': 'Office conversion (Gotenberg)',
   'SMS-Gateway': 'SMS gateway',
   'Qualifizierte Signatur (QES)': 'Qualified signature (QES)',
+  // pages/settings/Settings.tsx – Verbundene Anwendungen (MCP)
+  'Verbundene Anwendungen': 'Connected applications',
+  'Verbundene Anwendungen der Organisation': 'Connected applications of the organisation',
+  'KI-Assistenten wie Claude, die über MCP mit Ihren Rechten auf Paraph zugreifen. Sie können lesen und Entwürfe anlegen; versendet wird nur hier.': 'AI assistants such as Claude that access Paraph via MCP with your permissions. They can read and create drafts; sending only happens here.',
+  'Alle Zugänge in dieser Organisation. Inhaber und Administration können sie widerrufen.': 'All connections in this organisation. Owners and administrators can revoke them.',
+  'Keine Anwendung verbunden.': 'No application connected.',
+  'Anwendung': 'Application',
+  'Person': 'Person',
+  'Verbunden': 'Connected',
+  'Zugang widerrufen?': 'Revoke access?',
+  'Zugang widerrufen': 'Access revoked',
+  '{name} verliert sofort den Zugriff auf Paraph.': '{name} immediately loses access to Paraph.',
+  'Entwürfe anlegen': 'Create drafts',
+  'Vorgänge lesen': 'Read envelopes',
 };
