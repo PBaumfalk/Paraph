@@ -1,16 +1,29 @@
 // MCP über Streamable HTTP unter /mcp, zustandslos: je Anfrage ein neuer Server und Transport.
 // Anmeldung per Bearer: OAuth-Access-Token (ppa_…) oder API-Schlüssel (pk_live_…/pk_test_…). Ohne gültiges Token 401
 // mit WWW-Authenticate, damit Clients die OAuth-Metadaten finden (RFC 9728).
+// Reihenfolge je Anfrage: onRequest prüft das Token (vor dem Lesen des Körpers), dann zählt das Rate-Limit (je Zugang bzw.
+// je IP ohne gültiges Token, deutlich enger), dann preParsing: ohne gültiges Token 401, bevor ein Byte Körper gelesen wird.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Ctx } from '../context.js';
-import { sha256Hex } from '../lib/crypto.js';
 import type { Principal } from '../domain/authz.js';
 import { principalFromApiKey } from '../domain/users.js';
 import { principalFromAccessToken } from '../domain/oauth.js';
 import { createMcpServer } from '../mcp/tools.js';
 
-export const MCP_BODY_LIMIT = 60 * 1024 * 1024;
+/** Größter Körper: eine Datei in Base64 (4/3) plus JSON-RPC-Hülle und Felder. */
+export function mcpBodyLimit(maxUploadBytes: number) {
+  return Math.ceil((maxUploadBytes * 4) / 3) + 1024 * 1024;
+}
+/** Anfragen je Minute: mit gültigem Token je Zugang bzw. API-Schlüssel, ohne je IP. */
+export const MCP_RATE_AUTHED = 120;
+export const MCP_RATE_ANON = 20;
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    mcpAuth?: { principal: Principal | null; tokenGiven: boolean };
+  }
+}
 
 function bearer(req: FastifyRequest) {
   const h = req.headers.authorization;
@@ -33,14 +46,28 @@ export function mcpRoutes(app: FastifyInstance, ctx: Ctx) {
     return principalFromAccessToken(ctx, token);
   };
 
-  // Je Token bzw. IP begrenzt (Tokens nur gehasht als Schlüssel)
-  const rate = { max: 120, timeWindow: '1 minute', allowList: () => false, keyGenerator: (req: FastifyRequest) => (bearer(req) ? 'mcp:' + sha256Hex(bearer(req)).slice(0, 32) : 'mcp-ip:' + req.ip) };
+  const principalKey = (pr: Principal) => (pr.kind === 'apikey' ? 'k:' + pr.keyId : 'g:' + (pr.kind === 'user' && pr.oauth ? pr.oauth.grantId : pr.userId));
+  // Zufällige oder ungültige Tokens zählen gegen die IP, nicht gegen einen eigenen Schlüssel – sonst gäbe es nie 429
+  const rate = {
+    timeWindow: '1 minute',
+    allowList: () => false,
+    keyGenerator: (req: FastifyRequest) => (req.mcpAuth?.principal ? 'mcp:' + principalKey(req.mcpAuth.principal) : 'mcp-ip:' + req.ip),
+    max: (req: FastifyRequest) => (req.mcpAuth?.principal ? MCP_RATE_AUTHED : MCP_RATE_ANON),
+  };
 
-  app.post('/mcp', { bodyLimit: MCP_BODY_LIMIT, config: { rateLimit: rate } }, async (req, reply) => {
+  // Läuft vor dem Rate-Limit-Hook (der wird beim Registrieren hinten angehängt) und vor dem Lesen des Körpers
+  const authenticateEarly = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!enabled) return disabled(reply);
     const token = bearer(req);
-    const pr = resolve(token);
-    if (!pr) return unauthorized(reply, token ? 'invalid_token' : undefined);
+    req.mcpAuth = { principal: resolve(token), tokenGiven: !!token };
+  };
+  const rejectAnonymous = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!req.mcpAuth?.principal) return unauthorized(reply, req.mcpAuth?.tokenGiven ? 'invalid_token' : undefined);
+  };
+
+  app.post('/mcp', { bodyLimit: mcpBodyLimit(ctx.cfg.maxUploadBytes), onRequest: authenticateEarly, preParsing: rejectAnonymous, config: { rateLimit: rate } }, async (req, reply) => {
+    const pr = req.mcpAuth?.principal;
+    if (!pr) return unauthorized(reply);
     req.principal = pr;
     const server = createMcpServer(ctx, pr);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
