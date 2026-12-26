@@ -138,7 +138,7 @@ function Profile() {
           <button className="btn btn-primary" onClick={async () => { const r = await post('/api/auth/totp/start'); setTotp({ ...r, qr: await QRCode.toDataURL(r.uri, { margin: 1, width: 360 }) }); }}><KeyRound /> {t('Einrichten')}</button>
         )}
       </Section>
-      <Section title={t('Sitzungen')}>
+      <Section title={t('Sitzungen')} sub={me?.features.mcp ? t('Trennt auch alle verbundenen Anwendungen. Das gilt ebenso, wenn Sie Ihr Passwort ändern.') : undefined}>
         <button className="btn" onClick={() => save(() => post('/api/auth/sessions/revoke-others'), t('Andere Sitzungen abgemeldet'))}>{t('Alle anderen Geräte abmelden')}</button>
       </Section>
       {me?.features.mcp && <ConnectedApps url={me.features.mcp.url} />}

@@ -6,7 +6,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Ctx } from '../context.js';
 import { tx } from '../db/index.js';
-import { hashToken, hmacHex, id, safeEqual, secretToken } from '../lib/crypto.js';
+import { hashToken, hmacHex, id, openString, safeEqual, sealString, secretToken } from '../lib/crypto.js';
 import { roleAllowsScope, type Principal, type Role, type Scope } from './authz.js';
 import { logActivity } from './users.js';
 
@@ -20,6 +20,8 @@ export const ACCESS_TTL_S = 3600;
 export const REFRESH_TTL_MS = 30 * 86_400_000;
 /** Registrierte Clients ohne Zugang und ohne Nutzung werden nach 30 Tagen gelöscht. */
 export const CLIENT_IDLE_MS = 30 * 86_400_000;
+/** Kulanz für Wiederholungen nach Netzfehlern: dasselbe Refresh-Token liefert so lange dasselbe Nachfolger-Paar. */
+export const REFRESH_GRACE_MS = 30_000;
 export const ACCESS_PREFIX = 'ppa_';
 export const REFRESH_PREFIX = 'ppr_';
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -44,8 +46,23 @@ export function verifyPkce(verifier: string, challenge: string): boolean {
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
-/** Rücksprungadressen: `https://…` oder `http://localhost|127.0.0.1|[::1]:*`; ohne Fragment und ohne Zugangsdaten. */
-export function redirectUriAllowed(uri: string): boolean {
+/** Lokale Anwendung (Claude Code, Desktop-Clients): `http://localhost|127.0.0.1|[::1]`, beliebiger Port und Pfad. */
+export function isLoopbackRedirect(uri: string) {
+  try {
+    const url = new URL(uri);
+    return url.protocol === 'http:' && LOOPBACK.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rücksprungadressen: Loopback immer, sonst nur `https://…` aus der Positivliste (MCP_REDIRECT_URIS). Ein Eintrag ist eine
+ * exakte URI oder, wenn er auf „/“ endet, ein Präfix auf derselben Herkunft. Ohne Fragment und Zugangsdaten; https-Adressen
+ * müssen in Normalform vorliegen (keine Punktsegmente, Großschreibung o. Ä., die erst der Browser auflöst).
+ * Grund: Per DCR kann sich jeder als „Claude“ registrieren – ohne Liste ginge der Code an eine beliebige Adresse (Phishing).
+ */
+export function redirectUriAllowed(uri: string, allow: readonly string[]): boolean {
   let url: URL;
   try {
     url = new URL(uri);
@@ -53,8 +70,18 @@ export function redirectUriAllowed(uri: string): boolean {
     return false;
   }
   if (url.hash || url.username || url.password || uri.includes('#')) return false;
-  if (url.protocol === 'https:') return true;
-  return url.protocol === 'http:' && LOOPBACK.has(url.hostname);
+  if (isLoopbackRedirect(uri)) return true;
+  if (url.protocol !== 'https:' || url.href !== uri) return false;
+  return allow.some((entry) => {
+    let e: URL;
+    try {
+      e = new URL(entry);
+    } catch {
+      return false;
+    }
+    if (e.protocol !== 'https:' || e.hash || e.username || e.password) return false;
+    return entry.endsWith('/') ? url.origin === e.origin && url.href.startsWith(e.href) : url.href === e.href;
+  });
 }
 
 export interface AuthorizeParams {
@@ -136,15 +163,18 @@ export function registerClient(ctx: Ctx, input: Record<string, unknown>) {
   if (!Array.isArray(uris) || uris.length === 0 || uris.length > 10 || !uris.every((u): u is string => typeof u === 'string' && u.length <= 500)) {
     throw new OAuthError('invalid_redirect_uri', 'redirect_uris: 1 bis 10 Adressen');
   }
-  if (uris.some((u) => !redirectUriAllowed(u))) throw new OAuthError('invalid_redirect_uri', 'Nur https:// oder http://localhost bzw. http://127.0.0.1 sind erlaubt, ohne Fragment und Zugangsdaten.');
+  if (uris.some((u) => !redirectUriAllowed(u, ctx.cfg.mcpRedirectUris))) {
+    throw new OAuthError('invalid_redirect_uri', 'Diese Rücksprungadresse ist hier nicht freigegeben. Erlaubt sind die in MCP_REDIRECT_URIS eingetragenen Adressen und http://localhost bzw. http://127.0.0.1.');
+  }
   if (input.token_endpoint_auth_method !== undefined && input.token_endpoint_auth_method !== 'none') throw new OAuthError('invalid_client_metadata', 'Nur öffentliche Clients (token_endpoint_auth_method none)');
   if (input.grant_types !== undefined && (!Array.isArray(input.grant_types) || input.grant_types.some((g) => g !== 'authorization_code' && g !== 'refresh_token'))) {
     throw new OAuthError('invalid_client_metadata', 'grant_types: nur authorization_code und refresh_token');
   }
   if (input.response_types !== undefined && (!Array.isArray(input.response_types) || input.response_types.some((r) => r !== 'code'))) throw new OAuthError('invalid_client_metadata', 'response_types: nur code');
-  // Steuerzeichen raus; der Name erscheint auf der Zustimmungsseite (dort zusätzlich HTML-maskiert)
+  // Steuer- und Formatzeichen raus (u. a. Bidi-Umkehr, unsichtbare Trenner); der Name erscheint auf der Zustimmungsseite
+  // (dort zusätzlich HTML-maskiert und mit der Rücksprungadresse daneben)
   const raw = typeof input.client_name === 'string' ? input.client_name : '';
-  const name = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 100) || 'MCP-Client';
+  const name = raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 100) || 'MCP-Client';
   const t = ctx.now().getTime();
   const clientId = id('pcl');
   const unique = [...new Set(uris)];
@@ -171,6 +201,8 @@ export function checkAuthorize(ctx: Ctx, p: AuthorizeParams): AuthorizeCheck {
   const client = p.client_id ? getClient(ctx, p.client_id) : undefined;
   if (!client) return { ok: false, fatal: true, message: 'Unbekannte Anwendung. Bitte die Verbindung in der Anwendung neu einrichten.' };
   if (!p.redirect_uri || !client.redirect_uris.includes(p.redirect_uri)) return { ok: false, fatal: true, message: 'Die Rücksprungadresse ist für diese Anwendung nicht registriert.' };
+  // Positivliste auch hier: gilt für früher registrierte Clients, wenn MCP_REDIRECT_URIS enger gefasst wurde
+  if (!redirectUriAllowed(p.redirect_uri, ctx.cfg.mcpRedirectUris)) return { ok: false, fatal: true, message: 'Die Rücksprungadresse dieser Anwendung ist hier nicht freigegeben.' };
   const back = (error: string, description: string): AuthorizeCheck => ({ ok: false, fatal: false, message: description, redirect: withParams(p.redirect_uri!, { error, error_description: description, state: p.state, iss: ctx.cfg.appUrl }) });
   if (p.response_type !== 'code') return back('unsupported_response_type', 'Nur response_type=code');
   if (p.code_challenge_method !== 'S256' || !p.code_challenge || !CHALLENGE.test(p.code_challenge)) return back('invalid_request', 'PKCE mit S256 ist Pflicht');
@@ -237,6 +269,28 @@ export function revokeGrant(ctx: Ctx, grantId: string, by?: { orgId: string; use
   });
 }
 
+/**
+ * Alle Zugänge einer Person widerrufen (optional nur in einer Organisation), samt Tokens und offener Codes.
+ * Aufgerufen bei Passwortänderung und -rücksetzung, „Andere Sitzungen abmelden“, Sperre, Zwei-Faktor-Rücksetzung und
+ * Entfernen aus der Organisation: Ein Zugang soll eine Kontowiederherstellung nicht überleben.
+ */
+export function revokeUserGrants(ctx: Ctx, userId: string, opts: { orgId?: string; reason: string; actorId?: string | null }) {
+  const byOrg = opts.orgId ? ' AND org_id = ?' : '';
+  const args = opts.orgId ? [userId, opts.orgId] : [userId];
+  return tx(ctx.db, () => {
+    const grants = ctx.db.prepare(`SELECT id, org_id FROM oauth_grants WHERE user_id = ?${byOrg} AND revoked_at IS NULL`).all(...args) as { id: string; org_id: string }[];
+    const now = ctx.now().toISOString();
+    for (const g of grants) {
+      ctx.db.prepare('UPDATE oauth_grants SET revoked_at = ? WHERE id = ?').run(now, g.id);
+      ctx.db.prepare('DELETE FROM oauth_tokens WHERE grant_id = ?').run(g.id);
+      logActivity(ctx, { orgId: g.org_id, userId: opts.actorId === undefined ? userId : opts.actorId }, 'oauth.revoked', g.id, { reason: opts.reason });
+    }
+    // Noch nicht eingelöste Codes verfallen ebenfalls
+    ctx.db.prepare(`DELETE FROM oauth_codes WHERE user_id = ?${byOrg} AND used_at IS NULL`).run(...args);
+    return grants.length;
+  });
+}
+
 type Outcome = { ok: true; tokens: TokenResponse } | { ok: false; error: OAuthError; revoke?: { grantId: string; orgId: string; userId: string; reason: string } };
 
 /** Führt die Prüfung in einer Transaktion aus, die auch im Fehlerfall festgeschrieben wird (verbrauchter Code, Rotation). */
@@ -285,27 +339,52 @@ export function exchangeCode(ctx: Ctx, p: { code?: string; redirect_uri?: string
   });
 }
 
+const successorAad = (hash: string) => 'oauth-successor:' + hash;
+
 export function refresh(ctx: Ctx, p: { refresh_token?: string; client_id?: string; resource?: string }): TokenResponse {
-  if (!p.refresh_token) throw new OAuthError('invalid_request', 'refresh_token ist Pflicht');
+  if (!p.refresh_token || !p.client_id) throw new OAuthError('invalid_request', 'refresh_token und client_id sind Pflicht');
   const hash = hashToken(p.refresh_token);
   const t = ctx.now().getTime();
   return settle(ctx, () => {
     const row = ctx.db.prepare(`SELECT * FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'`).get(hash) as any;
     if (!row) return bad('invalid_grant', 'Unbekanntes Refresh-Token');
     const grant = grantRow(ctx, row.grant_id);
-    if (row.rotated_at) {
-      // Wiederverwendung eines rotierten Tokens: Diebstahl annehmen, Zugang widerrufen
-      return { ok: false, error: new OAuthError('invalid_grant', 'Refresh-Token bereits benutzt'), revoke: grant ? { grantId: grant.id, orgId: grant.org_id, userId: grant.user_id, reason: 'refresh_reuse' } : undefined };
-    }
-    if (new Date(row.expires_at).getTime() <= t) return bad('invalid_grant', 'Refresh-Token abgelaufen');
     if (!grant || grant.revoked_at) return bad('invalid_grant', 'Zugang widerrufen');
-    if (p.client_id !== undefined && grant.client_id !== p.client_id) return bad('invalid_grant', 'Refresh-Token gehört zu einer anderen Anwendung');
+    if (grant.client_id !== p.client_id) return bad('invalid_grant', 'Refresh-Token gehört zu einer anderen Anwendung');
     if (resourceMismatch(ctx, p.resource, grant.resource)) return bad('invalid_target', 'Die Ressource passt nicht zu diesem Zugang.');
     if (!membership(ctx, grant.user_id, grant.org_id)) return bad('invalid_grant', 'Konto gesperrt oder nicht mehr Mitglied');
-    ctx.db.prepare('UPDATE oauth_tokens SET rotated_at = ? WHERE token_hash = ?').run(iso(t), hash);
+    if (row.rotated_at) {
+      // Wiederholung kurz nach der Rotation (Antwort ging im Netz verloren): dasselbe Nachfolger-Paar, solange dessen
+      // Refresh-Token noch unbenutzt ist. Danach gilt jede Wiederverwendung als Diebstahl: Zugang widerrufen.
+      const retry = t - new Date(row.rotated_at).getTime() <= REFRESH_GRACE_MS && row.successor_enc ? successorPair(ctx, hash, row.successor_enc, t) : null;
+      if (retry) return { ok: true, tokens: retry };
+      return { ok: false, error: new OAuthError('invalid_grant', 'Refresh-Token bereits benutzt'), revoke: { grantId: grant.id, orgId: grant.org_id, userId: grant.user_id, reason: 'refresh_reuse' } };
+    }
+    if (new Date(row.expires_at).getTime() <= t) return bad('invalid_grant', 'Refresh-Token abgelaufen');
+    const tokens = issueTokens(ctx, grant.id, JSON.parse(grant.scopes), t);
+    // Ältere Nachfolger-Paare des Zugangs werden nicht mehr gebraucht; nur das jüngste bleibt für die Kulanzzeit
+    ctx.db.prepare('UPDATE oauth_tokens SET successor_enc = NULL WHERE grant_id = ? AND successor_enc IS NOT NULL').run(grant.id);
+    ctx.db
+      .prepare('UPDATE oauth_tokens SET rotated_at = ?, successor_enc = ? WHERE token_hash = ?')
+      .run(iso(t), sealString(ctx.keys.secrets, JSON.stringify({ a: tokens.access_token, r: tokens.refresh_token }), successorAad(hash)), hash);
     ctx.db.prepare('UPDATE oauth_clients SET last_used_at = ? WHERE client_id = ?').run(iso(t), grant.client_id);
-    return { ok: true, tokens: issueTokens(ctx, grant.id, JSON.parse(grant.scopes), t) };
+    return { ok: true, tokens };
   });
+}
+
+/** Nachfolger-Paar für eine Wiederholung – nur wenn beide Tokens noch gelten und das Refresh-Token unbenutzt ist. */
+function successorPair(ctx: Ctx, hash: string, sealed: string, t: number): TokenResponse | null {
+  let pair: { a: string; r: string };
+  try {
+    pair = JSON.parse(openString(ctx.keys.secrets, sealed, successorAad(hash)));
+  } catch {
+    return null;
+  }
+  const now = iso(t);
+  const next = ctx.db.prepare(`SELECT g.scopes FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE t.token_hash = ? AND t.kind = 'refresh' AND t.rotated_at IS NULL AND t.expires_at > ?`).get(hashToken(pair.r), now) as any;
+  const access = ctx.db.prepare(`SELECT expires_at FROM oauth_tokens WHERE token_hash = ? AND kind = 'access' AND expires_at > ?`).get(hashToken(pair.a), now) as any;
+  if (!next || !access) return null;
+  return { access_token: pair.a, token_type: 'Bearer', expires_in: Math.max(1, Math.floor((new Date(access.expires_at).getTime() - t) / 1000)), refresh_token: pair.r, scope: JSON.parse(next.scopes).join(' ') };
 }
 
 /** RFC 7009: Refresh-Token widerruft den ganzen Zugang, Access-Token nur sich selbst. Unbekanntes ist kein Fehler. */
@@ -362,7 +441,9 @@ function serializeGrant(r: any) {
 }
 
 const GRANT_SELECT = `SELECT g.*, o.name AS org_name, u.name AS user_name, u.email AS user_email FROM oauth_grants g JOIN orgs o ON o.id = g.org_id JOIN users u ON u.id = g.user_id
-  WHERE g.revoked_at IS NULL AND EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = g.id AND t.kind = 'refresh' AND t.rotated_at IS NULL AND t.expires_at > ?)`;
+  WHERE g.revoked_at IS NULL AND u.disabled_at IS NULL
+    AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = g.user_id AND m.org_id = g.org_id)
+    AND EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = g.id AND t.kind = 'refresh' AND t.rotated_at IS NULL AND t.expires_at > ?)`;
 
 /** Aktive Zugänge der Person (alle Organisationen); für Inhaber und Administration zusätzlich alle der aktuellen Organisation. */
 export function listGrants(ctx: Ctx, p: Principal & { kind: 'user' }) {
@@ -389,6 +470,7 @@ export function cleanupOAuth(ctx: Ctx) {
   return tx(ctx.db, () => {
     const codes = ctx.db.prepare('DELETE FROM oauth_codes WHERE expires_at < ?').run(iso(t - 86_400_000)).changes;
     const tokens = ctx.db.prepare('DELETE FROM oauth_tokens WHERE expires_at < ?').run(now).changes;
+    ctx.db.prepare('UPDATE oauth_tokens SET successor_enc = NULL WHERE successor_enc IS NOT NULL AND rotated_at < ?').run(iso(t - REFRESH_GRACE_MS));
     // Zugänge ohne gültiges Refresh-Token sind tot; widerrufene werden nach 30 Tagen gelöscht
     ctx.db.prepare(`UPDATE oauth_grants SET revoked_at = ? WHERE revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = oauth_grants.id AND t.kind = 'refresh')`).run(now);
     const grants = ctx.db.prepare('DELETE FROM oauth_grants WHERE revoked_at < ?').run(iso(t - 30 * 86_400_000)).changes;

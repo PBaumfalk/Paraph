@@ -1,5 +1,6 @@
 // Benutzer, Sitzungen, Zwei-Faktor, Einladungen, API-Schlüssel, Ersteinrichtung.
 import * as OTPAuth from 'otpauth';
+import { revokeUserGrants } from './oauth.js';
 import type { Ctx } from '../context.js';
 import { tx } from '../db/index.js';
 import { hashToken, id, openString, sealString, secretToken, safeEqual } from '../lib/crypto.js';
@@ -203,6 +204,7 @@ export function changePassword(ctx: Ctx, userId: string, current: string, next: 
   validatePassword(next);
   ctx.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashSecret(next), userId);
   ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id_hash != ? AND revoked_at IS NULL').run(ctx.now().toISOString(), userId, keepSession);
+  revokeUserGrants(ctx, userId, { reason: 'password_changed' });
   logActivity(ctx, { userId }, 'auth.password_changed');
 }
 
@@ -224,6 +226,7 @@ export function resetPassword(ctx: Ctx, token: string, password: string) {
   validatePassword(password);
   ctx.db.prepare('UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?').run(hashSecret(password), v.userId);
   ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(ctx.now().toISOString(), v.userId);
+  revokeUserGrants(ctx, v.userId, { reason: 'password_reset' });
   logActivity(ctx, { userId: v.userId }, 'auth.password_reset');
 }
 
@@ -311,6 +314,8 @@ export function removeMember(ctx: Ctx, p: Principal & { kind: 'user' }, userId: 
     ctx.db.prepare(`UPDATE templates SET visibility = 'org' WHERE org_id = ? AND owner_id = ? AND visibility = 'private'`).run(p.orgId, userId);
     // Von der Person angelegte API-Schlüssel ausdrücklich widerrufen (sichtbar in der Schlüsselliste)
     ctx.db.prepare('UPDATE api_keys SET revoked_at = ? WHERE org_id = ? AND created_by = ? AND revoked_at IS NULL').run(ctx.now().toISOString(), p.orgId, userId);
+    // Ebenso die Zugänge verbundener Anwendungen (MCP) in dieser Organisation – auch bei erneuter Einladung nicht wieder gültig
+    revokeUserGrants(ctx, userId, { orgId: p.orgId, reason: 'member_removed', actorId: p.userId });
   });
   logActivity(ctx, { orgId: p.orgId, userId: p.userId }, 'member.removed', userId);
 }

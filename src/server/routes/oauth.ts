@@ -5,14 +5,27 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Ctx } from '../context.js';
 import { allowedOrigins, SESSION_COOKIE } from '../http.js';
 import { principalFromSession, readSession } from '../domain/users.js';
-import { approve, AUTHORIZE_KEYS, checkAuthorize, consentCsrf, consentCsrfOk, deny, exchangeCode, grantableScopes, MCP_SCOPES, OAuthError, refresh, registerClient, resourceUrl, revokeToken, type AuthorizeParams } from '../domain/oauth.js';
+import { approve, AUTHORIZE_KEYS, checkAuthorize, isLoopbackRedirect, consentCsrf, consentCsrfOk, deny, exchangeCode, grantableScopes, MCP_SCOPES, OAuthError, refresh, registerClient, resourceUrl, revokeToken, type AuthorizeParams } from '../domain/oauth.js';
 import { CONSENT_CSS, consentPage, messagePage } from './oauth-pages.js';
 
+/** Höchstlängen je Parameter: Zusammen passen sie (in üblicher Kodierung) in den Rücksprung nach der Anmeldung. */
+const MAX_LEN: Record<(typeof AUTHORIZE_KEYS)[number], number> = { response_type: 32, client_id: 64, redirect_uri: 500, code_challenge: 128, code_challenge_method: 32, state: 512, scope: 200, resource: 300 };
+/** Längste Rücksprung-URL nach der Anmeldung (wie `safeNextPath`; muss in den OIDC-Zustands-Cookie passen). */
+export const MAX_AUTHORIZE_NEXT = 2000;
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= 2000 ? v : undefined);
-const pick = (src: unknown): AuthorizeParams => {
+/** Übernimmt nur die bekannten Parameter; zu lange Werte → null (nie stillschweigend kürzen oder weglassen, etwa `state`). */
+const pick = (src: unknown): AuthorizeParams | null => {
   const o = (src ?? {}) as Record<string, unknown>;
-  return Object.fromEntries(AUTHORIZE_KEYS.map((k) => [k, str(o[k])])) as AuthorizeParams;
+  const out: Record<string, string | undefined> = {};
+  for (const k of AUTHORIZE_KEYS) {
+    const v = o[k];
+    if (v === undefined) continue;
+    if (typeof v !== 'string' || v.length > MAX_LEN[k]) return null;
+    out[k] = v;
+  }
+  return out as AuthorizeParams;
 };
+const tooLong = 'Die Anmeldeanfrage ist zu lang oder enthält ungültige Parameter. Bitte die Verbindung in der Anwendung neu einrichten.';
 
 /** CSP der Zustimmungsseite: wie die Oberfläche, aber das Formular darf zur Rücksprungadresse des Clients weiterleiten –
  *  Chrome prüft `form-action` auch für die 302 nach dem Absenden, sonst bliebe die Zustimmung hängen. */
@@ -95,8 +108,14 @@ export function oauthRoutes(app: FastifyInstance, ctx: Ctx) {
       }
     });
 
-    const loginRedirect = (req: FastifyRequest, reply: FastifyReply) => {
-      const next = encodeURIComponent(req.url);
+    // Rücksprung nur mit den bekannten Parametern; passt er nicht in die Grenze, lieber gleich eine klare Fehlerseite,
+    // statt nach der Anmeldung stillschweigend auf der Startseite zu landen
+    const loginRedirect = (params: AuthorizeParams, reply: FastifyReply) => {
+      const q = new URLSearchParams();
+      for (const k of AUTHORIZE_KEYS) if (params[k] !== undefined) q.set(k, params[k]!);
+      const path = `/oauth/authorize?${q}`;
+      if (path.length > MAX_AUTHORIZE_NEXT) return html(reply, 400, messagePage('Anfrage ungültig', tooLong));
+      const next = encodeURIComponent(path);
       return reply.redirect(ctx.cfg.oidc ? `/api/auth/oidc/start?next=${next}` : `/login?next=${next}`, 302);
     };
 
@@ -110,31 +129,32 @@ export function oauthRoutes(app: FastifyInstance, ctx: Ctx) {
 
     oauth.get('/oauth/authorize', limit(60, '1 minute'), async (req, reply) => {
       if (!enabled) return disabled(reply);
-      const check = checkAuthorize(ctx, pick(req.query));
+      const params = pick(req.query);
+      if (!params) return html(reply, 400, messagePage('Anfrage ungültig', tooLong));
+      const check = checkAuthorize(ctx, params);
       // Fehler nie an die Rücksprungadresse weiterleiten: Per DCR kann jeder eine beliebige https-Adresse registrieren,
       // diese Instanz würde sonst zur offenen Weiterleitung (RFC 9700, 4.11.1). Der Client sieht den Fehler im Browser.
       if (!check.ok) return html(reply, 400, messagePage('Anfrage ungültig', check.fatal ? check.message : `Die Anwendung hat eine ungültige Anmeldeanfrage geschickt (${check.message}). Bitte die Verbindung dort neu einrichten.`));
       const { s, p } = who(req);
-      if (!s) return loginRedirect(req, reply);
+      if (!s) return loginRedirect(params, reply);
       if (!p) return html(reply, 403, messagePage('Keine Organisation', 'Ihr Konto gehört noch zu keiner Organisation. Bitte lassen Sie sich einladen.'));
       const granted = grantableScopes(p.role, check.scopes);
       const refused = check.scopes.filter((x) => !granted.includes(x));
       const fields: Record<string, string> = {};
-      for (const k of AUTHORIZE_KEYS) {
-        const v = str((req.query as Record<string, unknown>)[k]);
-        if (v !== undefined) fields[k] = v;
-      }
+      for (const k of AUTHORIZE_KEYS) if (params[k] !== undefined) fields[k] = params[k]!;
       fields.csrf = consentCsrf(ctx, s.idHash, check);
       const org = ctx.db.prepare('SELECT name FROM orgs WHERE id = ?').get(p.orgId) as { name: string };
       const orgCount = (ctx.db.prepare('SELECT COUNT(*) AS n FROM memberships WHERE user_id = ?').get(p.userId) as { n: number }).n;
       const redirect = new URL(check.redirect_uri);
-      return html(reply, 200, consentPage({ clientName: check.client.name, redirectHost: redirect.host, userName: p.name, userEmail: p.email, orgName: org.name, otherOrgs: orgCount > 1, granted, refused, fields }), redirect.origin);
+      return html(reply, 200, consentPage({ clientName: check.client.name, redirectHost: redirect.host, redirectLocal: isLoopbackRedirect(check.redirect_uri), userName: p.name, userEmail: p.email, orgName: org.name, otherOrgs: orgCount > 1, granted, refused, fields }), redirect.origin);
     });
 
     oauth.post('/oauth/authorize', limit(30, '1 minute'), async (req, reply) => {
       if (!enabled) return disabled(reply);
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const check = checkAuthorize(ctx, pick(body));
+      const params = pick(body);
+      if (!params) return html(reply, 400, messagePage('Anfrage ungültig', tooLong));
+      const check = checkAuthorize(ctx, params);
       // Auch hier nie weiterleiten: ein fremdes Formular könnte sonst über einen per DCR registrierten Client umleiten.
       // Gültige Formulare der Zustimmungsseite sind immer vollständig geprüft (CSRF-Feld bindet alle Parameter).
       if (!check.ok) return html(reply, 400, messagePage('Anfrage ungültig', check.message));

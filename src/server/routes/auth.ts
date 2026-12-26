@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { revokeUserGrants } from '../domain/oauth.js';
 import { z } from 'zod';
 import * as oidc from 'openid-client';
 import type { Ctx } from '../context.js';
@@ -161,6 +162,8 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/auth/sessions/revoke-others', async (req) => {
     const p = authenticate(ctx, req, { allowApiKey: false });
     ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id_hash != ? AND revoked_at IS NULL').run(ctx.now().toISOString(), (p as any).userId, req.session!.idHash);
+    // Auch verbundene Anwendungen (MCP) abmelden: „Andere Sitzungen abmelden“ ist der Notausgang nach einem Verdacht
+    revokeUserGrants(ctx, (p as any).userId, { reason: 'sessions_revoked' });
     return { ok: true };
   });
 

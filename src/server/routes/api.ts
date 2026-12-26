@@ -24,7 +24,7 @@ import { getSealKey, importOrgSealKey } from '../domain/sealkeys.js';
 import { detectFields } from '../domain/autodetect.js';
 import { RECIPIENT_COLORS } from '../../shared/model.js';
 import { appendAudit } from '../domain/audit.js';
-import { listGrants, revokeGrantAs } from '../domain/oauth.js';
+import { listGrants, revokeGrantAs, revokeUserGrants } from '../domain/oauth.js';
 
 async function readUpload(req: FastifyRequest, maxBytes: number): Promise<{ name: string; bytes: Buffer }> {
   if (req.isMultipart()) {
@@ -749,6 +749,7 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
       if (b.disabled === true) {
         ctx.db.prepare('UPDATE users SET disabled_at = COALESCE(disabled_at, ?) WHERE id = ?').run(ctx.now().toISOString(), target.id);
         ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(ctx.now().toISOString(), target.id);
+        revokeUserGrants(ctx, target.id, { reason: 'user_disabled', actorId: pr.userId });
       }
       if (b.disabled === false) ctx.db.prepare('UPDATE users SET disabled_at = NULL WHERE id = ?').run(target.id);
     });
@@ -760,6 +761,7 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
     const r = ctx.db.prepare('UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL WHERE id = ?').run(p(req).id);
     if (!r.changes) throw notFound();
     ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(ctx.now().toISOString(), p(req).id);
+    revokeUserGrants(ctx, p(req).id, { reason: 'mfa_reset', actorId: pr.userId });
     logActivity(ctx, actorRef(pr), 'admin.mfa_reset', p(req).id);
     return { ok: true };
   });

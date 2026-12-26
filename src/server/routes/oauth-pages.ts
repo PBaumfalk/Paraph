@@ -26,7 +26,7 @@ export const SCOPE_TEXT: Record<string, string> = {
   'envelopes:write': 'Entwürfe anlegen und ändern (versendet wird nur in Paraph selbst)',
 };
 
-export function consentPage(input: { clientName: string; redirectHost: string; userName: string; userEmail: string; orgName: string; otherOrgs: boolean; granted: string[]; refused: string[]; fields: Record<string, string> }) {
+export function consentPage(input: { clientName: string; redirectHost: string; redirectLocal: boolean; userName: string; userEmail: string; orgName: string; otherOrgs: boolean; granted: string[]; refused: string[]; fields: Record<string, string> }) {
   const hidden = Object.entries(input.fields)
     .map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`)
     .join('\n');
@@ -34,6 +34,7 @@ export function consentPage(input: { clientName: string; redirectHost: string; u
   return page(
     'Zugriff erlauben',
     `<h1>Zugriff erlauben?</h1>
+<p class="target">Rücksprung an <strong>${esc(input.redirectHost)}</strong>${input.redirectLocal ? ' – eine Anwendung auf diesem Rechner' : ''}.<br><span class="muted">Der Name „${esc(input.clientName)}“ stammt von der Anwendung selbst. Lassen Sie den Zugriff nur zu, wenn Sie die Verbindung gerade selbst gestartet haben und diese Adresse erwarten.</span></p>
 <p><strong>${esc(input.clientName)}</strong> möchte im Namen von <strong>${esc(input.userName)}</strong> (${esc(input.userEmail)}) in der Organisation <strong>${esc(input.orgName)}</strong> auf Paraph zugreifen.</p>
 <p>Erlaubt wird:</p>
 <ul>
@@ -41,7 +42,7 @@ ${list(input.granted)}
 </ul>
 ${input.refused.length ? `<p class="muted">Mit Ihrer Rolle nicht möglich und daher nicht erteilt:</p>\n<ul class="muted">\n${list(input.refused)}\n</ul>` : ''}
 <p class="muted">Nie möglich: Vorgänge versenden, erinnern, widerrufen oder löschen. Es gelten immer Ihre aktuellen Rechte in Paraph.</p>
-<p class="muted">Rücksprung an: ${esc(input.redirectHost)}. Den Zugang können Sie jederzeit in Paraph unter Einstellungen → Profil und Sicherheit → Verbundene Anwendungen widerrufen.${input.otherOrgs ? ' Für eine andere Organisation wechseln Sie diese zuerst in Paraph und starten die Verbindung erneut.' : ''}</p>
+<p class="muted">Den Zugang können Sie jederzeit in Paraph unter Einstellungen → Profil und Sicherheit → Verbundene Anwendungen widerrufen.${input.otherOrgs ? ' Für eine andere Organisation wechseln Sie diese zuerst in Paraph und starten die Verbindung erneut.' : ''}</p>
 <form method="post" action="/oauth/authorize">
 ${hidden}
 <div class="actions">
@@ -64,6 +65,7 @@ body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--
 .brand{margin:0 0 8px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 h1{margin:0 0 12px;font-size:22px}
 ul{padding-left:20px}
+.target{padding:12px 14px;border:1px solid var(--border);border-left:4px solid var(--primary);border-radius:8px;overflow-wrap:anywhere}
 .muted{color:var(--muted);font-size:14px}
 .actions{display:flex;gap:12px;justify-content:flex-end;margin-top:20px}
 button{font:inherit;padding:10px 18px;border-radius:10px;border:1px solid var(--border);cursor:pointer}

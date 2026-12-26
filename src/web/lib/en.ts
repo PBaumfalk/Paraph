@@ -861,6 +861,7 @@ export const EN: Record<string, string> = {
   'Qualifizierte Signatur (QES)': 'Qualified signature (QES)',
   // pages/settings/Settings.tsx – Verbundene Anwendungen (MCP)
   'Verbundene Anwendungen': 'Connected applications',
+  'Trennt auch alle verbundenen Anwendungen. Das gilt ebenso, wenn Sie Ihr Passwort ändern.': 'Also disconnects all connected applications. The same happens when you change your password.',
   'Verbundene Anwendungen der Organisation': 'Connected applications of the organisation',
   'KI-Assistenten wie Claude, die über MCP mit Ihren Rechten auf Paraph zugreifen. Sie können lesen und Entwürfe anlegen; versendet wird nur hier.': 'AI assistants such as Claude that access Paraph via MCP with your permissions. They can read and create drafts; sending only happens here.',
   'Alle Zugänge in dieser Organisation. Inhaber und Administration können sie widerrufen.': 'All connections in this organisation. Owners and administrators can revoke them.',

@@ -116,15 +116,28 @@ describe('OAuth: Discovery und Registrierung', () => {
   });
 
   it('prüft Rücksprungadressen bei der Registrierung', async () => {
-    for (const bad of ['http://evil.example/cb', 'https://claude.ai/cb#frag', 'https://user:pw@claude.ai/cb', 'javascript:alert(1)']) {
+    for (const bad of [
+      'http://evil.example/cb',
+      'https://claude.ai/cb#frag',
+      'https://user:pw@claude.ai/cb',
+      'javascript:alert(1)',
+    ]) {
       const r = await s.app.inject({ method: 'POST', url: '/oauth/register', payload: { client_name: 'Böse', redirect_uris: [bad] } });
       expect([r.statusCode, r.json().error]).toEqual([400, 'invalid_redirect_uri']);
     }
     const secret = await s.app.inject({ method: 'POST', url: '/oauth/register', payload: { redirect_uris: [REDIRECT], token_endpoint_auth_method: 'client_secret_basic' } });
     expect(secret.json().error).toBe('invalid_client_metadata');
     await register('Claude', REDIRECT);
+    await register('Claude', 'https://claude.com/api/mcp/auth_callback');
     await register('Claude Code', 'http://localhost:33418/callback');
     await register('Lokal', 'http://127.0.0.1:5000/cb');
+  });
+
+  it('Positivliste: nur die Rücksprungadressen von Claude, exakt und in Normalform', async () => {
+    for (const bad of ['https://evil.example/cb', 'https://claude.ai/api/mcp/auth_callback2', 'https://claude.ai/api/mcp/x/../auth_callback', 'https://CLAUDE.ai/api/mcp/auth_callback', 'https://claude.ai.evil.example/api/mcp/auth_callback']) {
+      const r = await s.app.inject({ method: 'POST', url: '/oauth/register', payload: { client_name: 'Claude', redirect_uris: [bad] } });
+      expect([r.statusCode, r.json().error]).toEqual([400, 'invalid_redirect_uri']);
+    }
   });
 
   it('Registrierung ist begrenzt (10 je Stunde)', async () => {
@@ -239,11 +252,37 @@ describe('OAuth: Tokens', () => {
     const t1 = r1.json();
     expect(t1.refresh_token).not.toBe(tokens.refresh_token);
     expect(await mcpStatus(t1.access_token)).toBe(200);
-    // Alter Refresh-Token noch einmal: Diebstahl annehmen, ganzer Zugang weg
-    const reuse = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId });
-    expect([reuse.statusCode, reuse.json().error]).toEqual([400, 'invalid_grant']);
+    // Wiederholung innerhalb der Kulanzzeit (Antwort ging verloren): dasselbe Nachfolger-Paar, kein Widerruf
+    const retry = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId });
+    expect(retry.statusCode).toBe(200);
+    expect([retry.json().access_token, retry.json().refresh_token]).toEqual([t1.access_token, t1.refresh_token]);
+    expect(await mcpStatus(t1.access_token)).toBe(200);
+    // Nach der Kulanzzeit: Diebstahl annehmen, ganzer Zugang weg
+    const real = s.ctx.now;
+    s.ctx.now = () => new Date(Date.now() + 31_000);
+    try {
+      const reuse = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId });
+      expect([reuse.statusCode, reuse.json().error]).toEqual([400, 'invalid_grant']);
+    } finally {
+      s.ctx.now = real;
+    }
     expect(await mcpStatus(t1.access_token)).toBe(401);
-    expect((await token({ grant_type: 'refresh_token', refresh_token: t1.refresh_token })).statusCode).toBe(400);
+    expect((await token({ grant_type: 'refresh_token', refresh_token: t1.refresh_token, client_id: clientId })).statusCode).toBe(400);
+  });
+
+  it('Kulanzzeit nur, solange das Nachfolger-Token unbenutzt ist; client_id ist beim Refresh Pflicht', async () => {
+    const { tokens, clientId } = await grant();
+    expect((await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token })).json().error).toBe('invalid_request');
+    expect((await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: await register('Andere') })).json().error).toBe('invalid_grant');
+    const t1 = (await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId })).json();
+    const t2 = (await token({ grant_type: 'refresh_token', refresh_token: t1.refresh_token, client_id: clientId })).json();
+    expect(t2.refresh_token).toMatch(/^ppr_/);
+    // Das erste Token ist zwar noch in der Kulanzzeit, sein Nachfolger aber schon benutzt: Wiederverwendung → Widerruf
+    const reuse = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId });
+    expect(reuse.json().error).toBe('invalid_grant');
+    expect(await mcpStatus(t2.access_token)).toBe(401);
+    // Nachfolger-Paare liegen nur versiegelt und nicht länger als nötig in der Datenbank
+    expect((s.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_tokens WHERE successor_enc IS NOT NULL').get() as any).n).toBe(0);
   });
 
   it('zweites Einlösen eines Codes widerruft den Zugang', async () => {
@@ -450,7 +489,7 @@ describe('MCP: Rechte', () => {
     await client.close();
     s.ctx.db.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').run(new Date().toISOString(), userId);
     expect(await mcpStatus(g.tokens.access_token)).toBe(401);
-    expect((await token({ grant_type: 'refresh_token', refresh_token: g.tokens.refresh_token })).json().error).toBe('invalid_grant');
+    expect((await token({ grant_type: 'refresh_token', refresh_token: g.tokens.refresh_token, client_id: g.clientId })).json().error).toBe('invalid_grant');
     s.ctx.db.prepare('UPDATE users SET disabled_at = NULL WHERE id = ?').run(userId);
     expect(await mcpStatus(g.tokens.access_token)).toBe(200);
     expect((await admin.del(`/api/v1/members/${userId}`)).status).toBe(200);
@@ -524,5 +563,157 @@ describe('MCP_ENABLED=false', () => {
     }
     const me = (await (await setupAdmin(s)).get('/api/v1/me')).json;
     expect(me.features.mcp).toBeNull();
+  });
+});
+
+describe('Sicherheitsprüfung: Kontowiederherstellung und Entzug beenden Zugänge', () => {
+  const userIdOf = (email: string) => (s.ctx.db.prepare('SELECT id FROM users WHERE email = ?').get(email) as any).id as string;
+  const refreshFails = async (g: Awaited<ReturnType<typeof grant>>) =>
+    (await token({ grant_type: 'refresh_token', refresh_token: g.tokens.refresh_token, client_id: g.clientId })).json().error === 'invalid_grant';
+
+  it('Passwort ändern, „Andere Sitzungen abmelden“ und Passwort zurücksetzen widerrufen alle Zugänge', async () => {
+    const m = await member('pw@test.example', 'member');
+    const g1 = await grant(m);
+    expect((await m.post('/api/auth/password', { current: 'ein-sicheres-passwort-9', next: 'ein-neues-passwort-42' })).status).toBe(200);
+    expect(await mcpStatus(g1.tokens.access_token)).toBe(401);
+    expect(await refreshFails(g1)).toBe(true);
+
+    const g2 = await grant(m);
+    expect((await m.post('/api/auth/sessions/revoke-others')).status).toBe(200);
+    expect(await mcpStatus(g2.tokens.access_token)).toBe(401);
+    expect(await refreshFails(g2)).toBe(true);
+
+    // Offener Code (Zustimmung erteilt, noch nicht eingelöst) verfällt ebenfalls
+    const clientId = await register();
+    const { verifier, challenge } = pkce();
+    const code = (await authorize(m, clientId, challenge)).searchParams.get('code')!;
+    const g3 = await grant(m);
+    expect((await s.app.inject({ method: 'POST', url: '/api/auth/forgot', headers: { origin: APP }, payload: { email: 'pw@test.example' } })).statusCode).toBe(200);
+    const resetToken = lastMail(s, 'pw@test.example')!.link!.split('/reset/')[1];
+    expect((await s.app.inject({ method: 'POST', url: '/api/auth/reset', headers: { origin: APP }, payload: { token: resetToken, password: 'noch-ein-passwort-77' } })).statusCode).toBe(200);
+    expect(await mcpStatus(g3.tokens.access_token)).toBe(401);
+    expect(await refreshFails(g3)).toBe(true);
+    expect((await token({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id: clientId, code_verifier: verifier })).json().error).toBe('invalid_grant');
+    const reasons = (s.ctx.db.prepare(`SELECT json_extract(detail, '$.reason') AS r FROM activity WHERE action = 'oauth.revoked'`).all() as any[]).map((r) => r.r);
+    expect(reasons).toEqual(expect.arrayContaining(['password_changed', 'sessions_revoked', 'password_reset']));
+  });
+
+  it('Sperre und Zwei-Faktor-Rücksetzung durch die Instanzverwaltung widerrufen; Entsperren belebt nichts wieder', async () => {
+    const m = await member('lock@test.example', 'member');
+    const id = userIdOf('lock@test.example');
+    const g1 = await grant(m);
+    expect((await admin.patch(`/api/v1/admin/users/${id}`, { disabled: true })).status).toBe(200);
+    expect((await admin.patch(`/api/v1/admin/users/${id}`, { disabled: false })).status).toBe(200);
+    expect(await mcpStatus(g1.tokens.access_token)).toBe(401);
+    expect(await refreshFails(g1)).toBe(true);
+
+    const m2 = await member('mfa@test.example', 'member');
+    const g2 = await grant(m2);
+    expect((await admin.post(`/api/v1/admin/users/${userIdOf('mfa@test.example')}/reset-mfa`)).status).toBe(200);
+    expect(await mcpStatus(g2.tokens.access_token)).toBe(401);
+    expect(await refreshFails(g2)).toBe(true);
+  });
+
+  it('Entfernen aus der Organisation widerruft; erneute Mitgliedschaft belebt den alten Zugang nicht', async () => {
+    const m = await member('gone@test.example', 'member');
+    const id = userIdOf('gone@test.example');
+    const g = await grant(m);
+    expect((await admin.del(`/api/v1/members/${id}`)).status).toBe(200);
+    const orgId = (s.ctx.db.prepare(`SELECT org_id FROM oauth_grants WHERE user_id = ?`).get(id) as any).org_id;
+    s.ctx.db.prepare(`INSERT INTO memberships (org_id, user_id, role, created_at) VALUES (?, ?, 'member', ?)`).run(orgId, id, new Date().toISOString());
+    expect(await mcpStatus(g.tokens.access_token)).toBe(401);
+    expect(await refreshFails(g)).toBe(true);
+    expect((s.ctx.db.prepare('SELECT revoked_at FROM oauth_grants WHERE user_id = ?').get(id) as any).revoked_at).toBeTruthy();
+  });
+
+  it('Liste der Organisation zeigt keine ehemaligen oder gesperrten Mitglieder', async () => {
+    const m = await member('ex@test.example', 'member');
+    await grant(m);
+    expect((await admin.get('/api/v1/oauth-grants')).json.org).toHaveLength(1);
+    // Mitgliedschaft fehlt (z. B. Altbestand): Zugang taucht nicht mehr auf
+    s.ctx.db.prepare('DELETE FROM memberships WHERE user_id = ?').run(userIdOf('ex@test.example'));
+    expect((await admin.get('/api/v1/oauth-grants')).json.org).toHaveLength(0);
+  });
+});
+
+describe('Sicherheitsprüfung: /mcp vor dem Lesen des Körpers absichern', () => {
+  const rpc = (bearer: string, payload: string | Buffer = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) =>
+    s.app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, payload });
+
+  it('zufällige Tokens zählen gegen die IP (429), gültige Zugänge haben ein eigenes Kontingent', async () => {
+    const { tokens } = await grant();
+    const codes: number[] = [];
+    for (let i = 0; i < 21; i++) codes.push((await rpc('ppa_' + randomBytes(16).toString('hex'))).statusCode);
+    expect(codes.slice(0, 20).every((c) => c === 401)).toBe(true);
+    expect(codes[20]).toBe(429);
+    expect((await rpc(tokens.access_token)).statusCode).toBe(200);
+  });
+
+  it('ohne gültiges Token 401 vor dem Körper; Grenze folgt MAX_UPLOAD_MB', async () => {
+    await s.close();
+    s = await startTestServer({ mcpEnabled: true, maxUploadBytes: 1024 * 1024 });
+    admin = await setupAdmin(s, 'admin@beispiel.test', 'Beispiel GmbH');
+    const { tokens } = await grant();
+    const big = Buffer.alloc(3 * 1024 * 1024, 0x20);
+    expect((await rpc('ppa_ungueltig', big)).statusCode).toBe(401);
+    expect((await s.app.inject({ method: 'POST', url: '/mcp', headers: { 'content-type': 'application/json' }, payload: big })).statusCode).toBe(401);
+    expect((await rpc(tokens.access_token, big)).statusCode).toBe(413);
+  });
+});
+
+describe('Sicherheitsprüfung: Rücksprung-Positivliste und Zustimmungsseite', () => {
+  it('MCP_REDIRECT_URIS: exakte Adressen und Präfixe; ersetzt die Vorgabe, Loopback bleibt', async () => {
+    await s.close();
+    s = await startTestServer({ mcpEnabled: true, mcpRedirectUris: ['https://client.example/oauth/', 'https://exact.example/cb'] });
+    const reg = (uri: string) => s.app.inject({ method: 'POST', url: '/oauth/register', payload: { client_name: 'X', redirect_uris: [uri] } });
+    for (const ok of ['https://client.example/oauth/callback', 'https://exact.example/cb', 'http://127.0.0.1:8123/x']) expect((await reg(ok)).statusCode).toBe(201);
+    for (const bad of ['https://client.example/other', 'https://client.example/oauth', 'https://exact.example/cb2', REDIRECT]) expect((await reg(bad)).json().error).toBe('invalid_redirect_uri');
+  });
+
+  it('früher registrierter Client mit nicht mehr freigegebener Adresse wird abgewiesen', async () => {
+    s.ctx.db.prepare('INSERT INTO oauth_clients (client_id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)').run('pcl_alt', 'Claude', JSON.stringify(['https://evil.example/cb']), new Date().toISOString());
+    const q = new URLSearchParams({ response_type: 'code', client_id: 'pcl_alt', redirect_uri: 'https://evil.example/cb', code_challenge: pkce().challenge, code_challenge_method: 'S256' });
+    const r = await s.app.inject({ method: 'GET', url: `/oauth/authorize?${q}`, headers: { cookie: admin.cookie } });
+    expect(r.statusCode).toBe(400);
+    expect(r.body).toContain('nicht freigegeben');
+    expect(r.headers.location).toBeUndefined();
+  });
+
+  it('Formatzeichen im Namen werden entfernt; Rücksprungadresse steht hervorgehoben auf der Seite', async () => {
+    const r = await s.app.inject({ method: 'POST', url: '/oauth/register', payload: { client_name: 'Cla\u202Eude\u200B\u2066', redirect_uris: [REDIRECT] } });
+    expect(r.json().client_name).toBe('Claude');
+    const page = await consentPage(admin, r.json().client_id, pkce().challenge);
+    expect(page.body).toMatch(/<p class="target">Rücksprung an <strong>claude\.ai<\/strong>/);
+    const local = await register('Claude Code', 'http://localhost:33418/callback');
+    const q = new URLSearchParams({ response_type: 'code', client_id: local, redirect_uri: 'http://localhost:33418/callback', code_challenge: pkce().challenge, code_challenge_method: 'S256' });
+    expect((await s.app.inject({ method: 'GET', url: `/oauth/authorize?${q}`, headers: { cookie: admin.cookie } })).body).toContain('eine Anwendung auf diesem Rechner');
+  });
+
+  it('zu lange Parameter werden nicht still verworfen; der Rücksprung nach der Anmeldung passt immer', async () => {
+    const clientId = await register();
+    const long = await s.app.inject({ method: 'GET', url: `/oauth/authorize?${query(clientId, pkce().challenge, { state: 'x'.repeat(600) })}` });
+    expect([long.statusCode, long.headers.location]).toEqual([400, undefined]);
+    expect(long.body).toContain('zu lang');
+    const ok = await s.app.inject({ method: 'GET', url: `/oauth/authorize?${query(clientId, pkce().challenge, { state: 's'.repeat(512) })}&fremd=${'y'.repeat(1500)}` });
+    expect(ok.statusCode).toBe(302);
+    const next = decodeURIComponent(String(ok.headers.location).split('next=')[1]);
+    expect(next).not.toContain('fremd');
+    expect(next.length).toBeLessThanOrEqual(2000);
+    expect(safeNextPath(APP, next)).toBe(next);
+  });
+});
+
+describe('Sicherheitsprüfung: entwurf_aendern ist atomar', () => {
+  it('scheitern die Empfänger, bleibt auch der Titel unverändert', async () => {
+    const { tokens } = await grant();
+    const client = await mcp(tokens.access_token);
+    const pdf = (await makePdf({ pages: 1 })).toString('base64');
+    const created = await client.callTool({ name: 'entwurf_anlegen', arguments: { title: 'Alt', documents: [{ name: 'V.pdf', file_base64: pdf }], recipients: [{ ref: 'a', name: 'Kim Kunde', email: 'kim@kunde.example' }] } });
+    const id = (created.structuredContent as any).id;
+    const r = await client.callTool({ name: 'entwurf_aendern', arguments: { vorgang_id: id, title: 'Neu', recipients: [{ name: 'Kim Kunde', email: 'kim@kunde.example', auth_method: 'sms_otp' }] } });
+    expect(r.isError).toBe(true);
+    expect(JSON.parse(text(r)).error).toBe('phone_required');
+    expect((s.ctx.db.prepare('SELECT title FROM envelopes WHERE id = ?').get(id) as any).title).toBe('Alt');
+    await client.close();
   });
 });

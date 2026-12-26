@@ -586,6 +586,8 @@ CREATE TABLE oauth_tokens (
   kind TEXT NOT NULL CHECK (kind IN ('access','refresh')),
   expires_at TEXT NOT NULL,
   rotated_at TEXT,
+  -- Nachfolger-Paar eines rotierten Refresh-Tokens, versiegelt; nur für die Kulanzzeit bei Wiederholungen
+  successor_enc TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX oauth_tokens_grant ON oauth_tokens(grant_id);
