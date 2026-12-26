@@ -16,7 +16,19 @@ export const SCOPES = [
 export type Scope = (typeof SCOPES)[number];
 
 export type Principal =
-  | { kind: 'user'; userId: string; orgId: string; role: Role; name: string; email: string; sessionId: string; instanceAdmin: boolean }
+  | {
+      kind: 'user';
+      userId: string;
+      orgId: string;
+      role: Role;
+      name: string;
+      email: string;
+      sessionId: string;
+      instanceAdmin: boolean;
+      /** Nur bei OAuth-Zugängen (MCP): Wirksam ist die Schnittmenge aus aktueller Rolle und erteilten Berechtigungen. */
+      scopes?: Scope[];
+      oauth?: { grantId: string; clientName: string };
+    }
   | { kind: 'apikey'; keyId: string; orgId: string; scopes: Scope[]; mode: 'live' | 'test'; name: string; createdBy: string | null };
 
 export type Permission =
@@ -47,9 +59,16 @@ const SCOPE_PERMS: Record<Scope, Permission[]> = {
   'contacts:read': ['contacts.read'],
 };
 
+const scopeGrants = (scopes: readonly Scope[], perm: Permission) => scopes.some((s) => SCOPE_PERMS[s]?.includes(perm));
+
 export function can(p: Principal, perm: Permission): boolean {
-  if (p.kind === 'user') return ROLE_PERMS[p.role].includes(perm);
-  return p.scopes.some((s) => SCOPE_PERMS[s]?.includes(perm));
+  if (p.kind === 'user') return ROLE_PERMS[p.role].includes(perm) && (!p.scopes || scopeGrants(p.scopes, perm));
+  return scopeGrants(p.scopes, perm);
+}
+
+/** Darf eine Rolle eine Berechtigung (Scope) überhaupt vergeben? Alle Rechte des Scopes müssen in der Rolle stecken. */
+export function roleAllowsScope(role: Role, scope: Scope): boolean {
+  return SCOPE_PERMS[scope].every((perm) => ROLE_PERMS[role].includes(perm));
 }
 
 export function require(p: Principal, perm: Permission) {

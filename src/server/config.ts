@@ -88,6 +88,8 @@ export interface Config {
   backup: { intervalHours: number; keep: number };
   anchorIntervalMinutes: number;
   metricsToken?: string;
+  /** MCP-Server unter /mcp mit eigenem OAuth-2.1-Autorisierungsserver (KI-Assistenten wie Claude). */
+  mcpEnabled: boolean;
   devMode: boolean;
   probeMode?: boolean;
   version: string;
@@ -189,6 +191,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     backup: { intervalHours: int('BACKUP_INTERVAL_HOURS', 24), keep: int('BACKUP_KEEP', 14) },
     anchorIntervalMinutes: Math.max(5, int('ANCHOR_INTERVAL_MINUTES', 60)),
     metricsToken: env('METRICS_TOKEN'),
+    mcpEnabled: bool('MCP_ENABLED', false),
     devMode: bool('DEV_MODE', false),
     // Probebetrieb (install.sh --probe): ohne Mailserver ist das gewollt – Diagnose warnt statt Fehler
     probeMode: bool('PARAPH_PROBE', false),

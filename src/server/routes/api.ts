@@ -24,6 +24,7 @@ import { getSealKey, importOrgSealKey } from '../domain/sealkeys.js';
 import { detectFields } from '../domain/autodetect.js';
 import { RECIPIENT_COLORS } from '../../shared/model.js';
 import { appendAudit } from '../domain/audit.js';
+import { listGrants, revokeGrantAs } from '../domain/oauth.js';
 
 async function readUpload(req: FastifyRequest, maxBytes: number): Promise<{ name: string; bytes: Buffer }> {
   if (req.isMultipart()) {
@@ -59,7 +60,7 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
       principal: pr.kind === 'user' ? { kind: 'user', id: pr.userId, name: pr.name, email: pr.email, role: pr.role, instance_admin: pr.instanceAdmin } : { kind: 'api_key', id: pr.keyId, name: pr.name, scopes: pr.scopes, mode: pr.mode },
       org: { id: org.id, name: org.name, slug: org.slug, branding: org.branding, settings: org.settings, custom_domain: org.custom_domain },
       permissions: (['envelope.read', 'envelope.write', 'template.read', 'template.write', 'org.manage', 'members.manage', 'webhooks.manage', 'apikeys.manage', 'contacts.read', 'activity.read'] as const).filter((x) => can(pr, x)),
-      features: { smtp: !!ctx.cfg.smtp, office_conversion: !!ctx.cfg.gotenbergUrl, sms: !!ctx.cfg.sms, qes: ctx.cfg.qes ? { name: ctx.cfg.qes.name, verified: false } : null, timestamp_authority: ctx.cfg.tsaUrl ?? null, oidc: !!ctx.cfg.oidc },
+      features: { smtp: !!ctx.cfg.smtp, office_conversion: !!ctx.cfg.gotenbergUrl, sms: !!ctx.cfg.sms, qes: ctx.cfg.qes ? { name: ctx.cfg.qes.name, verified: false } : null, timestamp_authority: ctx.cfg.tsaUrl ?? null, oidc: !!ctx.cfg.oidc, mcp: ctx.cfg.mcpEnabled ? { url: `${ctx.cfg.appUrl}/mcp` } : null },
     };
   });
 
@@ -67,6 +68,15 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
     const pr = userOnly(req);
     const b = z.object({ name: z.string().trim().min(1).max(120).optional(), locale: z.enum(['de', 'en']).optional() }).parse(req.body);
     ctx.db.prepare('UPDATE users SET name = COALESCE(?, name), locale = COALESCE(?, locale) WHERE id = ?').run(b.name ?? null, b.locale ?? null, pr.userId);
+    return { ok: true };
+  });
+
+  // ───────────── Verbundene Anwendungen (OAuth-Zugänge für MCP) ─────────────
+  // Nur in der Oberfläche: eigene Zugänge; Inhaber und Administration sehen zusätzlich alle der Organisation
+  app.get('/api/v1/oauth-grants', async (req) => listGrants(ctx, userOnly(req)));
+  app.delete('/api/v1/oauth-grants/:id', async (req) => {
+    const pr = userOnly(req);
+    if (!revokeGrantAs(ctx, pr, p(req).id)) throw notFound('Zugang nicht gefunden');
     return { ok: true };
   });
 

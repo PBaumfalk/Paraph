@@ -319,7 +319,9 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
 
 // Nur Pfade dieser Instanz: keine Steuerzeichen, kein Backslash, Ziel muss nach Auflösung dieselbe Origin haben
 export function safeNextPath(appUrl: string, v: unknown): string {
-  if (typeof v !== 'string' || v.length > 500 || !v.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(v)) return '/';
+  // Rücksprung zur OAuth-Zustimmung (MCP) trägt lange Parameter (PKCE, state, resource) und darf länger sein
+  const max = v && typeof v === 'string' && v.startsWith('/oauth/authorize?') ? 2000 : 500;
+  if (typeof v !== 'string' || v.length > max || !v.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(v)) return '/';
   // Punktsegmente (auch kodiert) ablehnen: „/..//evil“ würde nach Normalisierung zu „//evil“
   if (/(^|\/)(\.|%2e){1,2}(\/|$)/i.test(v)) return '/';
   try {
