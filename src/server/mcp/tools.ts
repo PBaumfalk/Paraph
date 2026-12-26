@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z, ZodError } from 'zod';
 import type { Ctx } from '../context.js';
+import { tx } from '../db/index.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
 import { can, type Principal } from '../domain/authz.js';
 import * as E from '../domain/envelopes.js';
@@ -360,8 +361,11 @@ export function createMcpServer(ctx: Ctx, pr: Principal): McpServer {
     },
     (args) => {
       const { vorgang_id, recipients, ...patch } = DraftPatch.parse(args);
-      E.updateEnvelope(ctx, pr, vorgang_id, patch);
-      if (recipients) E.replaceRecipients(ctx, pr, vorgang_id, recipients);
+      // Alles oder nichts: scheitern die Empfänger, bleiben auch Titel und Fristen unverändert
+      tx(ctx.db, () => {
+        E.updateEnvelope(ctx, pr, vorgang_id, patch);
+        if (recipients) E.replaceRecipients(ctx, pr, vorgang_id, recipients);
+      });
       return draftSummary(vorgang_id, 'entwurf_aendern');
     },
   );
