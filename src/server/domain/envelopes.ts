@@ -829,3 +829,123 @@ export function deleteDraft(ctx: Ctx, p: Principal, envelopeId: string) {
 export function formInfo(ruleIds: string[]) {
   return ruleIds.map(ruleById).filter(Boolean);
 }
+
+// ───────────────────────────── Komplett anlegen (REST und MCP) ─────────────────────────────
+
+/** Vorgang in einem Aufruf: Stammdaten, Dokumente (Base64), Empfänger, Felder (auch per Ankertext), optional Versand. */
+export const FullCreate = EnvelopeInput.extend({
+  documents: z.array(z.object({ name: z.string().max(200), file_base64: z.string() })).max(20).optional(),
+  recipients: z.array(RecipientInput).max(30).optional(),
+  fields: z
+    .array(
+      z.union([
+        FieldInput,
+        FieldInput.omit({ page: true, x: true, y: true, w: true, h: true, document: true }).extend({
+          document: z.union([z.string(), z.number().int()]).optional(),
+          anchor: z.object({ text: z.string().min(2).max(200), occurrence: z.number().int().min(1).default(1), offset_x: z.number().default(0), offset_y: z.number().default(0), width: z.number().min(5).max(600).default(160), height: z.number().min(5).max(300).default(40) }),
+        }),
+      ]),
+    )
+    .max(1000)
+    .optional(),
+  send: z.boolean().default(false),
+  notify: z.boolean().default(true),
+  acknowledge_form_risk: z.boolean().optional(),
+});
+export type FullCreateT = z.infer<typeof FullCreate>;
+
+export async function createEnvelopeComplete(ctx: Ctx, pr: Principal, b: FullCreateT): Promise<{ envelope: EnvelopeRow; links: any[] }> {
+  const env = createEnvelope(ctx, pr, b);
+  try {
+    const textItems: any[][][] = [];
+    for (const d of b.documents ?? []) {
+      const r = await addDocument(ctx, pr, env.id, { name: d.name, bytes: Buffer.from(d.file_base64, 'base64') });
+      textItems.push(r.textItems);
+    }
+    if (b.recipients?.length) {
+      const { refs } = replaceRecipients(ctx, pr, env.id, b.recipients);
+      if (b.fields?.length) {
+        const docs = documentsOf(ctx, env.id);
+        const fields = b.fields.map((f: any) => {
+          const recipient = refs[f.recipient] ?? f.recipient;
+          if (!f.anchor) return { ...f, recipient };
+          // Ankertext suchen und Feld relativ dazu platzieren (Angaben in pt)
+          const docIdx = f.document === undefined ? null : typeof f.document === 'number' ? f.document : docs.findIndex((d) => d.id === f.document);
+          const want = f.anchor.occurrence;
+          let seen = 0;
+          for (let di = 0; di < docs.length; di++) {
+            if (docIdx !== null && di !== docIdx) continue;
+            for (let pi = 0; pi < (textItems[di]?.length ?? 0); pi++) {
+              for (const it of textItems[di][pi]) {
+                if (!it.str.includes(f.anchor.text)) continue;
+                seen++;
+                if (seen < want) continue;
+                const pg = docs[di].pages[pi];
+                const { anchor, ...rest } = f;
+                return {
+                  ...rest,
+                  recipient,
+                  document: di,
+                  page: pi,
+                  x: Math.min(Math.max(it.x + anchor.offset_x / pg.width, 0), 0.99),
+                  y: Math.min(Math.max(it.y + it.h + anchor.offset_y / pg.height, 0), 0.99),
+                  w: Math.min(anchor.width / pg.width, 1),
+                  h: Math.min(anchor.height / pg.height, 1),
+                };
+              }
+            }
+          }
+          throw badRequest('anchor_not_found', `Ankertext „${f.anchor.text}“ (Vorkommen ${want}) nicht gefunden.`);
+        });
+        replaceFields(ctx, pr, env.id, fields);
+      }
+    }
+    let links: any[] = [];
+    if (b.send) links = sendEnvelope(ctx, pr, env.id, { notify: b.notify, acknowledgeFormRisk: b.acknowledge_form_risk }).links;
+    return { envelope: envRow(ctx, env.id)!, links };
+  } catch (e) {
+    // Bei Fehlern im Komplettaufruf keinen halben Entwurf hinterlassen
+    if (b.documents?.length || b.recipients?.length) {
+      try {
+        if (envRow(ctx, env.id)?.status === 'draft') deleteDraft(ctx, pr, env.id);
+      } catch {}
+    }
+    throw e;
+  }
+}
+
+/** Anzahl je Status (sichtbare Vorgänge) und „wartet auf mich“. */
+export function envelopeStats(ctx: Ctx, pr: Principal) {
+  requirePerm(pr, 'envelope.read');
+  const org = getOrg(ctx, pr.orgId);
+  const own = !seesAllEnvelopes(pr, org.settings.envelopeVisibility) && pr.kind === 'user';
+  const rows = ctx.db.prepare(`SELECT status, COUNT(*) AS n FROM envelopes WHERE org_id = ? AND test_mode = ? ${own ? 'AND owner_id = ?' : ''} GROUP BY status`).all(pr.orgId, pr.kind === 'apikey' && pr.mode === 'test' ? 1 : 0, ...(own ? [(pr as any).userId] : [])) as any[];
+  const waitingOnMe = pr.kind === 'user' ? (ctx.db.prepare(`SELECT COUNT(*) AS n FROM recipients r JOIN envelopes e ON e.id = r.envelope_id WHERE e.org_id = ? AND e.status = 'sent' AND r.email = ? AND r.status IN ('sent','opened')`).get(pr.orgId, pr.email) as any).n : 0;
+  return { by_status: Object.fromEntries(rows.map((r) => [r.status, r.n])) as Record<string, number>, waiting_on_me: waitingOnMe as number };
+}
+
+/** Ergebnisdatei eines abgeschlossenen Vorgangs: final | certificate | audit | evidence oder ID eines Einzeldokuments (Inhalt erst über load()). */
+export function resultFile(ctx: Ctx, pr: Principal, envelopeId: string, kind: string) {
+  const env = loadEnvelope(ctx, pr, envelopeId);
+  const res = ctx.db.prepare('SELECT * FROM envelope_results WHERE envelope_id = ?').get(env.id) as any;
+  if (!res) throw new AppError(409, 'not_completed', 'Der Vorgang ist noch nicht abgeschlossen.');
+  const base = env.title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 120);
+  const kinds: Record<string, [string, string, string]> = {
+    final: [res.final_blob_id, 'application/pdf', `${base} – unterschrieben.pdf`],
+    certificate: [res.certificate_blob_id, 'application/pdf', `${base} – Abschlussbestätigung.pdf`],
+    audit: [res.audit_blob_id, 'application/json', `${base} – Audit-Trail.json`],
+    evidence: [res.evidence_blob_id, 'application/zip', `${base} – Nachweispaket.zip`],
+  };
+  const k = Object.hasOwn(kinds, kind) ? kinds[kind] : undefined;
+  if (!k) {
+    const fd = ctx.db.prepare('SELECT * FROM final_documents WHERE envelope_id = ? AND document_id = ?').get(env.id, kind) as any;
+    if (!fd) throw notFound();
+    return fileRef(ctx, env.id, 'final_document', fd.blob_id, 'application/pdf', `${fd.name} – unterschrieben.pdf`);
+  }
+  return fileRef(ctx, env.id, kind, k[0], k[1], k[2]);
+}
+
+function fileRef(ctx: Ctx, envelopeId: string, kind: string, blobId: string, mime: string, filename: string) {
+  const size = (ctx.db.prepare('SELECT size FROM blobs WHERE id = ?').get(blobId) as { size: number } | undefined)?.size ?? 0;
+  return { envelopeId, kind, mime, filename, size, load: () => ctx.blobs.get(blobId) };
+}
