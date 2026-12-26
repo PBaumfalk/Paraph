@@ -8,6 +8,8 @@ Konfiguration zwischen Versionen ändern; `update.sh` migriert die Daten.
 
 ## [Unveröffentlicht]
 
+## [0.4.0] – 2026-12-26
+
 ### Neu
 
 - **KI-Assistenten anbinden (MCP):** Mit `MCP_ENABLED=true` bietet Paraph unter
@@ -268,7 +270,8 @@ Erste Fassung.
   und Englisch.
 - Gehärteter Docker-Betrieb mit Gotenberg für Word/ODT.
 
-[Unveröffentlicht]: https://github.com/PBaumfalk/Paraph/compare/v0.3.1...main
+[Unveröffentlicht]: https://github.com/PBaumfalk/Paraph/compare/v0.4.0...main
+[0.4.0]: https://github.com/PBaumfalk/Paraph/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/PBaumfalk/Paraph/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/PBaumfalk/Paraph/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/PBaumfalk/Paraph/compare/v0.1.0...v0.2.0
