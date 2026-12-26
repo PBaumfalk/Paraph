@@ -539,4 +539,59 @@ CREATE INDEX emails_recipient ON emails(recipient_id, created_at);
 ALTER TABLE recipients ADD COLUMN invite_channel TEXT;
 `,
   },
+  {
+    id: 7,
+    name: 'oauth_mcp',
+    sql: `
+-- OAuth 2.1 für den MCP-Server (/mcp): dynamisch registrierte öffentliche Clients, Autorisierungscodes,
+-- Zugänge (Grant = Person + Organisation + Berechtigungen) und Tokens. Codes und Tokens nur als SHA-256.
+CREATE TABLE oauth_clients (
+  client_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+CREATE TABLE oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  org_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  resource TEXT,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  grant_id TEXT
+);
+CREATE INDEX oauth_codes_expires ON oauth_codes(expires_at);
+CREATE TABLE oauth_grants (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  client_name TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  scopes TEXT NOT NULL,
+  resource TEXT,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX oauth_grants_user ON oauth_grants(user_id);
+CREATE INDEX oauth_grants_org ON oauth_grants(org_id);
+CREATE TABLE oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('access','refresh')),
+  expires_at TEXT NOT NULL,
+  rotated_at TEXT,
+  -- Nachfolger-Paar eines rotierten Refresh-Tokens, versiegelt; nur für die Kulanzzeit bei Wiederholungen
+  successor_enc TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX oauth_tokens_grant ON oauth_tokens(grant_id);
+CREATE INDEX oauth_tokens_expires ON oauth_tokens(expires_at);
+`,
+  },
 ];

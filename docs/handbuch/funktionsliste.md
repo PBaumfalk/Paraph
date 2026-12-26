@@ -1,6 +1,6 @@
 # Funktionsliste
 
-Jede Funktion von Paraph mit der nötigen Rolle oder Voraussetzung, der Stelle in der Oberfläche (oder im Code, wo es keine Oberfläche gibt) und dem Handbuchabschnitt, der sie erklärt. Stand: Version 0.3.1 ([Änderungsprotokoll](../../CHANGELOG.md)).
+Jede Funktion von Paraph mit der nötigen Rolle oder Voraussetzung, der Stelle in der Oberfläche (oder im Code, wo es keine Oberfläche gibt) und dem Handbuchabschnitt, der sie erklärt. Stand: Version 0.4.0 ([Änderungsprotokoll](../../CHANGELOG.md)).
 
 **Rollen:** „Inhaber“ und „Administration“ dürfen in ihrer Organisation alles. Ausnahmen, die nur Inhaber dürfen, sind markiert. „Mitglied“ legt Vorgänge und Vorlagen an und ändert nur eigene. „Nur lesen“ sieht und lädt herunter. **Instanz-Admin** ist ein Zusatzrecht für die ganze Installation; das erste Konto hat es. Einzelheiten: [Rollen und Rechte](08-organisation-team-erscheinungsbild.md#rollen-und-rechte). „Anlegen“ steht im Folgenden für die Rollen Inhaber, Administration und Mitglied.
 
@@ -123,6 +123,8 @@ Jede Funktion von Paraph mit der nötigen Rolle oder Voraussetzung, der Stelle i
 | Links aus der Fachsoftware übergeben | API-Schlüssel | `notify: false`, `…/recipients/{rid}/link` | [Kap. 10](10-anbindung-api-webhooks.md#links-aus-der-fachsoftware-selbst-übergeben) |
 | Webhooks mit Signatur und Wiederholung | Inhaber, Administration | Einstellungen → API und Webhooks | [Kap. 10](10-anbindung-api-webhooks.md#webhooks-empfangen) |
 | Beispiele für n8n und Make | – | – | [Kap. 10](10-anbindung-api-webhooks.md#beispiele-für-n8n-und-make) |
+| KI-Assistenten (Claude) per MCP: lesen, herunterladen, Entwürfe anlegen | *optional*: `MCP_ENABLED`; Rechte der angemeldeten Person | `/mcp`, Connector in Claude | [Kap. 19](19-ki-assistenten-mcp.md) |
+| Verbundene Anwendungen ansehen und widerrufen | alle (eigene); Inhaber, Administration (alle der Organisation) | Einstellungen → Profil und Sicherheit „Verbundene Anwendungen“ | [Kap. 19](19-ki-assistenten-mcp.md#verbundene-anwendungen-verwalten) |
 
 ## Betrieb
 

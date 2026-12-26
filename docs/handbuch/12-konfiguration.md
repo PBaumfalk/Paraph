@@ -35,7 +35,7 @@ Variablen, die Paraph **direkt** aus der Umgebung liest, kennen die `_FILE`-Vari
 | `MAX_PAGES` | `500` | Höchstzahl Seiten je Dokument. |
 | `SETUP_CODE` | – | Einrichtungscode für `/setup`. Fehlt er, erzeugt Paraph einen, speichert ihn in der Datenbank und schreibt ihn ins Protokoll. Nach der Einrichtung wirkungslos. |
 
-Unabhängig von `MAX_UPLOAD_MB` gelten feste Grenzen je Anfrage: 60 MB beim Anlegen eines Vorgangs und beim Hinzufügen von Dokumenten über die API sowie bei der Siegelprüfung, 12 MB für Anhänge auf der Signaturseite, 10 MB für den Massenversand aus einer Vorlage, 3 MB für Unterschriftsbilder und Logos, sonst 2 MB.
+Unabhängig von `MAX_UPLOAD_MB` gelten feste Grenzen je Anfrage: 60 MB beim Anlegen eines Vorgangs und beim Hinzufügen von Dokumenten über die API sowie bei der Siegelprüfung, 12 MB für Anhänge auf der Signaturseite, 10 MB für den Massenversand aus einer Vorlage, für `/mcp` eine Datei mit `MAX_UPLOAD_MB` in Base64 plus 1 MB, 3 MB für Unterschriftsbilder und Logos, sonst 2 MB.
 
 ## Hauptschlüssel
 
@@ -234,6 +234,13 @@ Diese Werte werden nur gelesen. Einstellungen → „Siegel und Signaturstufen�
 
 Einzelheiten: [Kapitel 13](13-sicherung-und-updates.md).
 
+## KI-Assistenten (MCP)
+
+| Variable | Standard | Zweck |
+|---|---|---|
+| `MCP_ENABLED` | aus | Schaltet den MCP-Server unter `<APP_URL>/mcp` und den zugehörigen OAuth-Autorisierungsserver ein (`/oauth/…`, `/.well-known/oauth-…`). KI-Assistenten wie Claude verbinden sich damit als Connector, mit den Rechten der angemeldeten Person; schreiben dürfen sie nur Entwürfe. Aus: Alle diese Pfade antworten mit 404. Einzelheiten, öffentlich nötige Pfade und Sicherheitsmodell: [Kapitel 19](19-ki-assistenten-mcp.md). |
+| `MCP_REDIRECT_URIS` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback` | Freigegebene Rücksprungadressen für MCP-Clients, kommagetrennt. Ein Eintrag gilt exakt; endet er auf `/`, gilt er als Präfix auf derselben Herkunft. Nur `https://`. Ein gesetzter Wert ersetzt die Vorgabe (Claude-Adressen bei Bedarf mit aufführen). Lokale Anwendungen (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) sind immer erlaubt. Schützt davor, dass sich eine fremde Anwendung als „Claude“ ausgibt und den Anmeldecode an sich selbst umleitet. Einzelheiten: [Kapitel 19](19-ki-assistenten-mcp.md#welche-anwendungen-sich-verbinden-dürfen). |
+
 ## Monitoring
 
 | Variable | Standard | Zweck |
@@ -262,7 +269,7 @@ Für einfache Verfügbarkeitsprüfungen genügen `GET /api/health` (Status und V
 | `DEV_MODE` | aus | Nur Entwicklung. Schreibt ohne SMTP die Links aus E-Mails ins Protokoll und erlaubt `http://` für `OIDC_ISSUER`. **Nie produktiv verwenden**, da die Links Zugang zu Vorgängen gewähren. Die Diagnose meldet einen Fehler. |
 | `PARAPH_PROBE` | aus | Kennzeichnet den Probebetrieb. Setzt `install.sh --probe` in `.env` ([Kapitel 18](18-installation-mit-claude-code.md#was-claude-code-ausführt)). Ein fehlender Mailserver gilt in der Diagnose dann als Warnung statt als Fehler. Unabhängig davon wählt der Versanddialog ohne Mailserver „Links selbst weitergeben“ vor. Sonst ändert sich nichts; die Variable macht eine Installation nicht zum Testsystem. |
 | `PARAPH_DEBUG_PDF` | – | Gibt Fehler beim Analysieren hochgeladener PDFs zusätzlich auf der Konsole aus. Direkt gelesen. |
-| `PARAPH_BUILD_VERSION` | `0.3.1-dev` (im Image die Build-Version, z. B. `0.3.1`) | Angezeigte Versionsnummer. Setzt das Image; nicht selbst ändern. Direkt gelesen. |
+| `PARAPH_BUILD_VERSION` | `0.4.0-dev` (im Image die Build-Version, z. B. `0.4.0`) | Angezeigte Versionsnummer. Setzt das Image; nicht selbst ändern. Direkt gelesen. |
 
 Variablen nur für die automatisierten Tests (z. B. `PARAPH_LIVE_TSA=1`) beschreibt [Kapitel 16](16-tests-und-nachweise.md).
 
@@ -300,7 +307,7 @@ Diese Variablen wertet Docker Compose aus, nicht Paraph. Sie stehen ebenfalls in
 |---|---|---|
 | `PARAPH_ENV_FILE` | `.env` | Pfad der Umgebungsdatei für den Paraph-Container (Pflicht). |
 | `PARAPH_IMAGE` | `paraph:local` | Image-Name. `install.sh` trägt `paraph:<Version>` ein, `update.sh` das jeweils neue Image. Für das fertige Image z. B. `ghcr.io/pbaumfalk/paraph:0.2.0`. |
-| `PARAPH_VERSION` | `0.3.1` | Build-Argument; wird im Image zu `PARAPH_BUILD_VERSION`. Die Skripte setzen es aus `package.json`. |
+| `PARAPH_VERSION` | `0.4.0` | Build-Argument; wird im Image zu `PARAPH_BUILD_VERSION`. Die Skripte setzen es aus `package.json`. |
 | `PARAPH_MEM_LIMIT` | `1g` | Speichergrenze des Paraph-Containers. |
 | `COMPOSE_PROJECT_NAME` | `paraph` | Projektname (Präfix für Container, Netze, Volumes). |
 | `COMPOSE_PROFILES` | – | `caddy` startet den mitgelieferten Reverse Proxy. Setzt `install.sh`. |

@@ -14,6 +14,8 @@ import { apiRoutes } from './routes/api.js';
 import { signRoutes } from './routes/sign.js';
 import { publicRoutes } from './routes/public.js';
 import { openapiRoutes } from './routes/openapi.js';
+import { oauthRoutes } from './routes/oauth.js';
+import { mcpRoutes } from './routes/mcp.js';
 import { hashToken } from './lib/crypto.js';
 import { getOrg } from './domain/orgs.js';
 // Job-Handler registrieren
@@ -67,7 +69,7 @@ export async function buildApp(ctx: Ctx): Promise<FastifyInstance> {
 
   app.addHook('onSend', async (req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
-    reply.header('referrer-policy', 'no-referrer');
+    if (!reply.getHeader('referrer-policy')) reply.header('referrer-policy', 'no-referrer');
     reply.header('cross-origin-opener-policy', 'same-origin');
     reply.header('cross-origin-resource-policy', 'same-origin');
     reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
@@ -101,6 +103,9 @@ export async function buildApp(ctx: Ctx): Promise<FastifyInstance> {
   signRoutes(app, ctx);
   publicRoutes(app, ctx);
   openapiRoutes(app, ctx);
+  // KI-Assistenten (MCP + OAuth); ohne MCP_ENABLED antworten die Pfade mit 404
+  oauthRoutes(app, ctx);
+  mcpRoutes(app, ctx);
 
   const root = webRoot();
   const indexHtml = root ? readFileSync(join(root, 'index.html'), 'utf8') : null;
@@ -118,7 +123,7 @@ export async function buildApp(ctx: Ctx): Promise<FastifyInstance> {
 
   // SPA: alle übrigen GET-Routen liefern die Oberfläche
   app.setNotFoundHandler((req, reply) => {
-    if (req.method !== 'GET' || req.url.startsWith('/api/')) return reply.code(404).send({ error: { code: 'not_found', message: 'Nicht gefunden' } });
+    if (req.method !== 'GET' || /^\/(api|oauth|mcp|\.well-known)(\/|\?|$)/.test(req.url)) return reply.code(404).send({ error: { code: 'not_found', message: 'Nicht gefunden' } });
     if (!indexHtml) return reply.code(503).type('text/plain').send('Oberfläche nicht gebaut (npm run build).');
     let ancestors = "'none'";
     const m = /^\/embed\/s\/([A-Za-z0-9_-]{20,100})/.exec(req.url);

@@ -13,6 +13,7 @@ Die API ist vollständig und ohne Zusatzkosten nutzbar. Die Oberfläche von Para
 | Standarddokumente mit festen Rollen versenden | Vorlage per API verwenden | [Vorlage verwenden](#einen-vorgang-aus-einer-vorlage-anlegen) |
 | Unterschrift im eigenen Kunden- oder Mitarbeiterportal | Einbettung per `iframe` | [Einbettung](#die-signaturseite-einbetten) |
 | Werkzeuge wie n8n oder Make | HTTP-Knoten mit API-Schlüssel, Webhook-Knoten | [Beispiele](#beispiele-für-n8n-und-make) |
+| KI-Assistenten wie Claude Vorgänge lesen und Entwürfe anlegen lassen | MCP-Server unter `/mcp` mit OAuth-Anmeldung oder API-Schlüssel | [Kapitel 19](19-ki-assistenten-mcp.md) |
 
 ## Die API-Dokumentation öffnen
 

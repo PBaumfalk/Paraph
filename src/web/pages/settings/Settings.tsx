@@ -138,9 +138,64 @@ function Profile() {
           <button className="btn btn-primary" onClick={async () => { const r = await post('/api/auth/totp/start'); setTotp({ ...r, qr: await QRCode.toDataURL(r.uri, { margin: 1, width: 360 }) }); }}><KeyRound /> {t('Einrichten')}</button>
         )}
       </Section>
-      <Section title={t('Sitzungen')}>
+      <Section title={t('Sitzungen')} sub={me?.features.mcp ? t('Trennt auch alle verbundenen Anwendungen. Das gilt ebenso, wenn Sie Ihr Passwort ändern.') : undefined}>
         <button className="btn" onClick={() => save(() => post('/api/auth/sessions/revoke-others'), t('Andere Sitzungen abgemeldet'))}>{t('Alle anderen Geräte abmelden')}</button>
       </Section>
+      {me?.features.mcp && <ConnectedApps url={me.features.mcp.url} />}
+    </>
+  );
+}
+
+const GRANT_SCOPE: Record<string, string> = {
+  'envelopes:read': 'Vorgänge lesen',
+  'envelopes:write': 'Entwürfe anlegen',
+  'templates:read': 'Vorlagen lesen',
+};
+
+/** KI-Assistenten (z. B. Claude), die per OAuth mit Paraph verbunden sind (MCP). */
+function ConnectedApps({ url }: { url: string }) {
+  const save = useSaver();
+  const toast = useToast();
+  const { confirm, node } = useConfirm();
+  const q = useQuery({ queryKey: ['oauth-grants'], queryFn: () => get('/api/v1/oauth-grants') });
+  const revoke = async (g: any) => {
+    if (await confirm({ title: t('Zugang widerrufen?'), text: t('{name} verliert sofort den Zugriff auf Paraph.', { name: g.client_name }), action: t('Widerrufen'), danger: true })) {
+      await save(() => del(`/api/v1/oauth-grants/${g.id}`), t('Zugang widerrufen')).catch(() => {});
+    }
+  };
+  const table = (rows: any[], withUser: boolean) => (
+    <div className="table-scroll">
+      <table className="kv-table">
+        <thead><tr><th>{t('Anwendung')}</th>{withUser && <th>{t('Person')}</th>}<th>{t('Berechtigungen')}</th><th>{t('Verbunden')}</th><th>{t('Zuletzt genutzt')}</th><th /></tr></thead>
+        <tbody>
+          {rows.map((g) => (
+            <tr key={g.id}>
+              <td><strong>{g.client_name}</strong><div className="hint">{g.org.name}</div></td>
+              {withUser && <td>{g.user.name}<div className="hint">{g.user.email}</div></td>}
+              <td className="hint">{g.scopes.map((s: string) => t(GRANT_SCOPE[s] ?? s)).join(', ')}</td>
+              <td className="hint">{fmtDate(g.created_at)}</td>
+              <td className="hint">{g.last_used_at ? fmtRelative(g.last_used_at) : t('nie')}</td>
+              <td><button className="btn btn-sm btn-danger" onClick={() => revoke(g)}>{t('Widerrufen')}</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+  return (
+    <>
+      <Section title={t('Verbundene Anwendungen')} sub={t('KI-Assistenten wie Claude, die über MCP mit Ihren Rechten auf Paraph zugreifen. Sie können lesen und Entwürfe anlegen; versendet wird nur hier.')}>
+        <div className="stack">
+          <div className="secret-box"><span className="grow mono">{url}</span><button className="icon-btn" style={{ color: '#fff' }} onClick={() => { navigator.clipboard.writeText(url); toast(t('Kopiert')); }} aria-label={t('Kopieren')}><Copy /></button></div>
+          {q.isLoading ? <Spinner /> : q.data?.data.length ? table(q.data.data, false) : <p className="muted">{t('Keine Anwendung verbunden.')}</p>}
+        </div>
+      </Section>
+      {q.data?.org && (
+        <Section title={t('Verbundene Anwendungen der Organisation')} sub={t('Alle Zugänge in dieser Organisation. Inhaber und Administration können sie widerrufen.')}>
+          {q.data.org.length ? table(q.data.org, true) : <p className="muted">{t('Keine Anwendung verbunden.')}</p>}
+        </Section>
+      )}
+      {node}
     </>
   );
 }

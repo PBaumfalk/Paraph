@@ -7,6 +7,7 @@ import { registerJob } from './jobs.js';
 import { queueMail } from './mail.js';
 import { emit } from './webhooks.js';
 import { getOrg } from './orgs.js';
+import { cleanupOAuth } from './oauth.js';
 
 export function expireScan(ctx: Ctx) {
   const now = ctx.now().toISOString();
@@ -108,6 +109,8 @@ export function cleanup(ctx: Ctx) {
   ctx.db.prepare(`DELETE FROM emails WHERE created_at < ?`).run(new Date(ctx.now().getTime() - 90 * 86400_000).toISOString());
   ctx.db.prepare(`DELETE FROM webhook_deliveries WHERE created_at < ?`).run(new Date(ctx.now().getTime() - 30 * 86400_000).toISOString());
   ctx.db.prepare(`DELETE FROM meta WHERE (key LIKE 'pwreset:%' OR key LIKE 'pfotp:%') AND json_extract(value, '$.exp') < ?`).run(ctx.now().getTime());
+  // OAuth (MCP): abgelaufene Codes und Tokens, tote Zugänge, ungenutzte Clients
+  cleanupOAuth(ctx);
 }
 
 registerJob('expire_scan', async (ctx) => void expireScan(ctx));

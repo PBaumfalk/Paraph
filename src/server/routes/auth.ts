@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { revokeUserGrants } from '../domain/oauth.js';
 import { z } from 'zod';
 import * as oidc from 'openid-client';
 import type { Ctx } from '../context.js';
@@ -161,6 +162,8 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/auth/sessions/revoke-others', async (req) => {
     const p = authenticate(ctx, req, { allowApiKey: false });
     ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id_hash != ? AND revoked_at IS NULL').run(ctx.now().toISOString(), (p as any).userId, req.session!.idHash);
+    // Auch verbundene Anwendungen (MCP) abmelden: „Andere Sitzungen abmelden“ ist der Notausgang nach einem Verdacht
+    revokeUserGrants(ctx, (p as any).userId, { reason: 'sessions_revoked' });
     return { ok: true };
   });
 
@@ -319,7 +322,9 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
 
 // Nur Pfade dieser Instanz: keine Steuerzeichen, kein Backslash, Ziel muss nach Auflösung dieselbe Origin haben
 export function safeNextPath(appUrl: string, v: unknown): string {
-  if (typeof v !== 'string' || v.length > 500 || !v.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(v)) return '/';
+  // Rücksprung zur OAuth-Zustimmung (MCP) trägt lange Parameter (PKCE, state, resource) und darf länger sein
+  const max = v && typeof v === 'string' && v.startsWith('/oauth/authorize?') ? 2000 : 500;
+  if (typeof v !== 'string' || v.length > max || !v.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(v)) return '/';
   // Punktsegmente (auch kodiert) ablehnen: „/..//evil“ würde nach Normalisierung zu „//evil“
   if (/(^|\/)(\.|%2e){1,2}(\/|$)/i.test(v)) return '/';
   try {

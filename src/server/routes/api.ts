@@ -24,6 +24,7 @@ import { getSealKey, importOrgSealKey } from '../domain/sealkeys.js';
 import { detectFields } from '../domain/autodetect.js';
 import { RECIPIENT_COLORS } from '../../shared/model.js';
 import { appendAudit } from '../domain/audit.js';
+import { listGrants, revokeGrantAs, revokeUserGrants } from '../domain/oauth.js';
 
 async function readUpload(req: FastifyRequest, maxBytes: number): Promise<{ name: string; bytes: Buffer }> {
   if (req.isMultipart()) {
@@ -59,7 +60,7 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
       principal: pr.kind === 'user' ? { kind: 'user', id: pr.userId, name: pr.name, email: pr.email, role: pr.role, instance_admin: pr.instanceAdmin } : { kind: 'api_key', id: pr.keyId, name: pr.name, scopes: pr.scopes, mode: pr.mode },
       org: { id: org.id, name: org.name, slug: org.slug, branding: org.branding, settings: org.settings, custom_domain: org.custom_domain },
       permissions: (['envelope.read', 'envelope.write', 'template.read', 'template.write', 'org.manage', 'members.manage', 'webhooks.manage', 'apikeys.manage', 'contacts.read', 'activity.read'] as const).filter((x) => can(pr, x)),
-      features: { smtp: !!ctx.cfg.smtp, office_conversion: !!ctx.cfg.gotenbergUrl, sms: !!ctx.cfg.sms, qes: ctx.cfg.qes ? { name: ctx.cfg.qes.name, verified: false } : null, timestamp_authority: ctx.cfg.tsaUrl ?? null, oidc: !!ctx.cfg.oidc },
+      features: { smtp: !!ctx.cfg.smtp, office_conversion: !!ctx.cfg.gotenbergUrl, sms: !!ctx.cfg.sms, qes: ctx.cfg.qes ? { name: ctx.cfg.qes.name, verified: false } : null, timestamp_authority: ctx.cfg.tsaUrl ?? null, oidc: !!ctx.cfg.oidc, mcp: ctx.cfg.mcpEnabled ? { url: `${ctx.cfg.appUrl}/mcp` } : null },
     };
   });
 
@@ -70,6 +71,15 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
     return { ok: true };
   });
 
+  // ───────────── Verbundene Anwendungen (OAuth-Zugänge für MCP) ─────────────
+  // Nur in der Oberfläche: eigene Zugänge; Inhaber und Administration sehen zusätzlich alle der Organisation
+  app.get('/api/v1/oauth-grants', async (req) => listGrants(ctx, userOnly(req)));
+  app.delete('/api/v1/oauth-grants/:id', async (req) => {
+    const pr = userOnly(req);
+    if (!revokeGrantAs(ctx, pr, p(req).id)) throw notFound('Zugang nicht gefunden');
+    return { ok: true };
+  });
+
   // ───────────── Vorgänge ─────────────
   app.get('/api/v1/envelopes', async (req) => {
     const pr = auth(req);
@@ -77,101 +87,14 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
     return { data: E.listEnvelopes(ctx, pr, { status: qq.status, search: qq.search, limit: qq.limit ? Number(qq.limit) : undefined, before: qq.before, test: qq.test === 'true', external_ref: qq.external_ref }) };
   });
 
-  app.get('/api/v1/envelopes/stats', async (req) => {
-    const pr = auth(req);
-    requirePerm(pr, 'envelope.read');
-    const org = getOrg(ctx, pr.orgId);
-    const own = !seesAllEnvelopes(pr, org.settings.envelopeVisibility) && pr.kind === 'user';
-    const rows = ctx.db.prepare(`SELECT status, COUNT(*) AS n FROM envelopes WHERE org_id = ? AND test_mode = ? ${own ? 'AND owner_id = ?' : ''} GROUP BY status`).all(pr.orgId, pr.kind === 'apikey' && pr.mode === 'test' ? 1 : 0, ...(own ? [(pr as any).userId] : [])) as any[];
-    const waitingOnMe = pr.kind === 'user' ? (ctx.db.prepare(`SELECT COUNT(*) AS n FROM recipients r JOIN envelopes e ON e.id = r.envelope_id WHERE e.org_id = ? AND e.status = 'sent' AND r.email = ? AND r.status IN ('sent','opened')`).get(pr.orgId, pr.email) as any).n : 0;
-    return { by_status: Object.fromEntries(rows.map((r) => [r.status, r.n])), waiting_on_me: waitingOnMe };
-  });
+  app.get('/api/v1/envelopes/stats', async (req) => E.envelopeStats(ctx, auth(req)));
 
   // Vorgang anlegen – einfach (nur Entwurf) oder komplett in einem Aufruf (Dokumente, Empfänger, Felder, Versand)
-  const FullCreate = E.EnvelopeInput.extend({
-    documents: z.array(z.object({ name: z.string().max(200), file_base64: z.string() })).max(20).optional(),
-    recipients: z.array(E.RecipientInput).max(30).optional(),
-    fields: z
-      .array(
-        z.union([
-          E.FieldInput,
-          E.FieldInput.omit({ page: true, x: true, y: true, w: true, h: true, document: true }).extend({
-            document: z.union([z.string(), z.number().int()]).optional(),
-            anchor: z.object({ text: z.string().min(2).max(200), occurrence: z.number().int().min(1).default(1), offset_x: z.number().default(0), offset_y: z.number().default(0), width: z.number().min(5).max(600).default(160), height: z.number().min(5).max(300).default(40) }),
-          }),
-        ]),
-      )
-      .max(1000)
-      .optional(),
-    send: z.boolean().default(false),
-    notify: z.boolean().default(true),
-    acknowledge_form_risk: z.boolean().optional(),
-  });
-
   app.post('/api/v1/envelopes', { bodyLimit: 60 * 1024 * 1024 }, async (req, reply) => {
     const pr = auth(req);
     return idempotent(ctx, req, reply, pr, async () => {
-      const b = FullCreate.parse(req.body);
-      const env = E.createEnvelope(ctx, pr, b);
-      try {
-        const textItems: any[][][] = [];
-        for (const d of b.documents ?? []) {
-          const r = await E.addDocument(ctx, pr, env.id, { name: d.name, bytes: Buffer.from(d.file_base64, 'base64') });
-          textItems.push(r.textItems);
-        }
-        if (b.recipients?.length) {
-          const { refs } = E.replaceRecipients(ctx, pr, env.id, b.recipients);
-          if (b.fields?.length) {
-            const docs = E.documentsOf(ctx, env.id);
-            const used = new Map<string, number>();
-            const fields = b.fields.map((f: any) => {
-              const recipient = refs[f.recipient] ?? f.recipient;
-              if (!f.anchor) return { ...f, recipient };
-              // Ankertext suchen und Feld relativ dazu platzieren (Angaben in pt)
-              const docIdx = f.document === undefined ? null : typeof f.document === 'number' ? f.document : docs.findIndex((d) => d.id === f.document);
-              const want = f.anchor.occurrence;
-              const k = `${docIdx}:${f.anchor.text}`;
-              let seen = 0;
-              for (let di = 0; di < docs.length; di++) {
-                if (docIdx !== null && di !== docIdx) continue;
-                for (let pi = 0; pi < (textItems[di]?.length ?? 0); pi++) {
-                  for (const it of textItems[di][pi]) {
-                    if (!it.str.includes(f.anchor.text)) continue;
-                    seen++;
-                    if (seen < want) continue;
-                    const pg = docs[di].pages[pi];
-                    used.set(k, seen);
-                    const { anchor, ...rest } = f;
-                    return {
-                      ...rest,
-                      recipient,
-                      document: di,
-                      page: pi,
-                      x: Math.min(Math.max(it.x + anchor.offset_x / pg.width, 0), 0.99),
-                      y: Math.min(Math.max(it.y + it.h + anchor.offset_y / pg.height, 0), 0.99),
-                      w: Math.min(anchor.width / pg.width, 1),
-                      h: Math.min(anchor.height / pg.height, 1),
-                    };
-                  }
-                }
-              }
-              throw badRequest('anchor_not_found', `Ankertext „${f.anchor.text}“ (Vorkommen ${want}) nicht gefunden.`);
-            });
-            E.replaceFields(ctx, pr, env.id, fields);
-          }
-        }
-        let links: any[] = [];
-        if (b.send) links = E.sendEnvelope(ctx, pr, env.id, { notify: b.notify, acknowledgeFormRisk: b.acknowledge_form_risk }).links;
-        return { status: 201, body: { ...E.serializeEnvelope(ctx, E.envRow(ctx, env.id)!), signing_links: links } };
-      } catch (e) {
-        // Bei Fehlern im Komplettaufruf keinen halben Entwurf hinterlassen
-        if (b.documents?.length || b.recipients?.length) {
-          try {
-            if (E.envRow(ctx, env.id)?.status === 'draft') E.deleteDraft(ctx, pr, env.id);
-          } catch {}
-        }
-        throw e;
-      }
+      const r = await E.createEnvelopeComplete(ctx, pr, E.FullCreate.parse(req.body));
+      return { status: 201, body: { ...E.serializeEnvelope(ctx, r.envelope), signing_links: r.links } };
     });
   });
 
@@ -328,25 +251,9 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/v1/envelopes/:id/files/:kind', async (req, reply) => {
     const pr = auth(req);
-    const env = E.loadEnvelope(ctx, pr, p(req).id);
-    const res = ctx.db.prepare('SELECT * FROM envelope_results WHERE envelope_id = ?').get(env.id) as any;
-    if (!res) throw new AppError(409, 'not_completed', 'Der Vorgang ist noch nicht abgeschlossen.');
-    const base = env.title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 120);
-    const kinds: Record<string, [string, string, string]> = {
-      final: [res.final_blob_id, 'application/pdf', `${base} – unterschrieben.pdf`],
-      certificate: [res.certificate_blob_id, 'application/pdf', `${base} – Abschlussbestätigung.pdf`],
-      audit: [res.audit_blob_id, 'application/json', `${base} – Audit-Trail.json`],
-      evidence: [res.evidence_blob_id, 'application/zip', `${base} – Nachweispaket.zip`],
-    };
-    const k = kinds[p(req).kind];
-    if (!k) {
-      const fd = ctx.db.prepare('SELECT * FROM final_documents WHERE envelope_id = ? AND document_id = ?').get(env.id, p(req).kind) as any;
-      if (!fd) throw notFound();
-      logActivity(ctx, actorRef(pr), 'envelope.downloaded', env.id, { kind: 'final_document' }, req.ip);
-      return sendFile(reply, await ctx.blobs.get(fd.blob_id), 'application/pdf', `${fd.name} – unterschrieben.pdf`);
-    }
-    logActivity(ctx, actorRef(pr), 'envelope.downloaded', env.id, { kind: p(req).kind }, req.ip);
-    return sendFile(reply, await ctx.blobs.get(k[0]), k[1], k[2], q(req).inline === '1' && k[1] === 'application/pdf');
+    const f = E.resultFile(ctx, pr, p(req).id, p(req).kind);
+    logActivity(ctx, actorRef(pr), 'envelope.downloaded', f.envelopeId, { kind: f.kind }, req.ip);
+    return sendFile(reply, await f.load(), f.mime, f.filename, q(req).inline === '1' && f.mime === 'application/pdf' && f.kind !== 'final_document');
   });
 
   // ───────────── Vorlagen ─────────────
@@ -842,6 +749,7 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
       if (b.disabled === true) {
         ctx.db.prepare('UPDATE users SET disabled_at = COALESCE(disabled_at, ?) WHERE id = ?').run(ctx.now().toISOString(), target.id);
         ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(ctx.now().toISOString(), target.id);
+        revokeUserGrants(ctx, target.id, { reason: 'user_disabled', actorId: pr.userId });
       }
       if (b.disabled === false) ctx.db.prepare('UPDATE users SET disabled_at = NULL WHERE id = ?').run(target.id);
     });
@@ -853,6 +761,7 @@ export function apiRoutes(app: FastifyInstance, ctx: Ctx) {
     const r = ctx.db.prepare('UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL WHERE id = ?').run(p(req).id);
     if (!r.changes) throw notFound();
     ctx.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(ctx.now().toISOString(), p(req).id);
+    revokeUserGrants(ctx, p(req).id, { reason: 'mfa_reset', actorId: pr.userId });
     logActivity(ctx, actorRef(pr), 'admin.mfa_reset', p(req).id);
     return { ok: true };
   });

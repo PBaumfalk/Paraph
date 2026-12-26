@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams, Link } from 'react-router';
 import { AuthLayout } from './AuthLayout';
 import { post, setCsrf } from '../../lib/api';
@@ -37,8 +37,15 @@ export default function Login() {
   // Nur interne Pfade (kein //, kein Backslash, keine Steuerzeichen) – Schutz vor offener Weiterleitung
   const rawNext = sp.get('next') || '/';
   const next = /^\/(?![/\\])[^\u0000-\u001f\u007f\\]*$/.test(rawNext) ? rawNext : '/';
+  // Die OAuth-Zustimmung (Verbindung eines KI-Assistenten) rendert der Server, nicht die Oberfläche: voller Seitenwechsel
+  const serverPage = next.startsWith('/oauth/authorize?');
+  const go = (to: string) => (to.startsWith('/oauth/authorize?') ? window.location.assign(to) : nav(to, { replace: true }));
+  const signedIn = !!(auth.session && !auth.session.mfa_pending && auth.session.org_id);
+  useEffect(() => {
+    if (signedIn && serverPage) window.location.assign(next);
+  }, [signedIn, serverPage, next]);
   if (auth.setup_required) return <Navigate to="/setup" replace />;
-  if (auth.session && !auth.session.mfa_pending && auth.session.org_id) return <Navigate to={next} replace />;
+  if (signedIn) return serverPage ? null : <Navigate to={next} replace />;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +62,7 @@ export default function Login() {
         await refresh();
         setMfa(false);
         if (!r.session?.org_id && !next.startsWith('/invite/')) setMsg({ kind: 'stop', text: t(SSO_ERRORS.sso_no_org) });
-        else nav(next, { replace: true });
+        else go(next);
       } else {
         const r = await post('/api/auth/login', { email, password });
         if (r.mfa_required) setMfa(true);
@@ -63,7 +70,7 @@ export default function Login() {
           setCsrf(r.session?.csrf ?? '');
           await refresh();
           if (!r.session?.org_id) setMsg({ kind: 'stop', text: t('Ihr Konto gehört noch zu keiner Organisation.') });
-          else nav(next, { replace: true });
+          else go(next);
         }
       }
     } catch (err) {

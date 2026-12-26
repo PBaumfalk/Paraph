@@ -30,6 +30,9 @@ function int(name: string, fallback: number): number {
   return n;
 }
 
+/** Rücksprungadressen von Claude (claude.ai und claude.com); weitere Clients per MCP_REDIRECT_URIS. */
+export const DEFAULT_MCP_REDIRECT_URIS = 'https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback';
+
 /**
  * TRUST_PROXY: „true“ bedeutet bewusst NICHT „allem vertrauen“, sondern genau einem Proxy-Hop. Sonst könnte jeder
  * Client per X-Forwarded-For eine beliebige IP vortäuschen (Audit-Trail, Rate-Limits). Alternativ: Anzahl der
@@ -88,6 +91,10 @@ export interface Config {
   backup: { intervalHours: number; keep: number };
   anchorIntervalMinutes: number;
   metricsToken?: string;
+  /** MCP-Server unter /mcp mit eigenem OAuth-2.1-Autorisierungsserver (KI-Assistenten wie Claude). */
+  mcpEnabled: boolean;
+  /** Erlaubte Rücksprungadressen für MCP-Clients: exakte URIs oder Herkunft mit Pfadpräfix (Eintrag endet auf „/“). Loopback ist immer erlaubt. */
+  mcpRedirectUris: string[];
   devMode: boolean;
   probeMode?: boolean;
   version: string;
@@ -189,10 +196,12 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     backup: { intervalHours: int('BACKUP_INTERVAL_HOURS', 24), keep: int('BACKUP_KEEP', 14) },
     anchorIntervalMinutes: Math.max(5, int('ANCHOR_INTERVAL_MINUTES', 60)),
     metricsToken: env('METRICS_TOKEN'),
+    mcpEnabled: bool('MCP_ENABLED', false),
+    mcpRedirectUris: (env('MCP_REDIRECT_URIS', '') || DEFAULT_MCP_REDIRECT_URIS).split(',').map((s) => s.trim()).filter(Boolean),
     devMode: bool('DEV_MODE', false),
     // Probebetrieb (install.sh --probe): ohne Mailserver ist das gewollt – Diagnose warnt statt Fehler
     probeMode: bool('PARAPH_PROBE', false),
-    version: process.env.PARAPH_BUILD_VERSION ?? '0.3.1-dev',
+    version: process.env.PARAPH_BUILD_VERSION ?? '0.4.0-dev',
     ...overrides,
   };
   cfg.masterKey = masterKey;
