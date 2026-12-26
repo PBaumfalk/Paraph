@@ -12,6 +12,7 @@ Paraph ist eine selbst gehostete Plattform für elektronische Unterschriften, et
 | **Leitung, Administration** | Team, Rollen, Erscheinungsbild und Aufbewahrung festlegen | [8. Organisation, Team und Erscheinungsbild](08-organisation-team-erscheinungsbild.md), [9. Anmeldung](09-anmeldung-und-sso.md) |
 | **IT, Admin** | Paraph installieren, betreiben, sichern | [18. Installation mit Claude Code](18-installation-mit-claude-code.md) oder [11. Installation](11-installation.md) → [13. Sicherung und Updates](13-sicherung-und-updates.md) → [15. Diagnose](15-diagnose-und-fehlersuche.md) |
 | **Entwicklung, Anbindung** | eigene Fachsoftware, n8n oder Make anbinden | [10. API und Webhooks](10-anbindung-api-webhooks.md) |
+| **Administration, IT** | KI-Assistenten wie Claude mit Paraph verbinden | [19. KI-Assistenten anbinden (MCP)](19-ki-assistenten-mcp.md) |
 
 Welche Funktion wo erklärt ist, zeigt die [Funktionsliste](funktionsliste.md). Begriffe erklärt das [Glossar](glossar.md).
 
@@ -38,6 +39,7 @@ Für Inhaber und Administration der Organisation.
 | [8. Organisation, Team und Erscheinungsbild einrichten](08-organisation-team-erscheinungsbild.md) | Ersteinrichtung, Rollen, Einladungen, Logo und Farbe, E-Mail-Texte, Aufbewahrung |
 | [9. Anmeldung und SSO](09-anmeldung-und-sso.md) | Passwort, Zwei-Faktor, Sitzungen, Anmeldung über authentik |
 | [10. Anbindung: API und Webhooks](10-anbindung-api-webhooks.md) | REST-API, Webhooks, Einbettung, Linkübergabe aus eigener Software |
+| [19. KI-Assistenten anbinden (MCP)](19-ki-assistenten-mcp.md) | Claude als Connector: Vorgänge lesen, Entwürfe anlegen, Rechte und Widerruf |
 
 ## Teil C – Betrieb
 

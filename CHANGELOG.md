@@ -8,7 +8,38 @@ Konfiguration zwischen Versionen ändern; `update.sh` migriert die Daten.
 
 ## [Unveröffentlicht]
 
+### Neu
+
+- **KI-Assistenten anbinden (MCP):** Mit `MCP_ENABLED=true` bietet Paraph unter
+  `<APP_URL>/mcp` einen MCP-Server (Streamable HTTP, zustandslos). Claude
+  (claude.ai, Claude Desktop, Cowork) verbindet sich als benutzerdefinierter
+  Connector, Claude Code per `claude mcp add --transport http`. Werkzeuge:
+  Vorgänge auflisten, lesen, Protokoll mit Kettenprüfung, Statistik, Vorlagen
+  auflisten und lesen, Ergebnisdateien herunterladen (bis 10 MB) sowie
+  Entwürfe anlegen, aus Vorlage erzeugen, ändern und Dokumente anhängen.
+  Versenden, Erinnern, Widerrufen und Löschen bleiben der Oberfläche
+  vorbehalten; jede Schreibantwort nennt den Link zum Entwurf.
+- **Eigener OAuth-2.1-Autorisierungsserver** für den MCP-Server: Discovery
+  (RFC 9728, RFC 8414), dynamische Registrierung öffentlicher Clients
+  (RFC 7591), PKCE S256, serverseitige Zustimmungsseite ohne Skript (auch per
+  SSO ohne Oberfläche erreichbar), Erneuerungstoken mit Rotation und
+  Wiederverwendungserkennung, Widerruf (RFC 7009), `resource`-Prüfung
+  (RFC 8707), `iss` im Rücksprung. Rechte = aktuelle Rolle in der
+  Organisation ∩ erteilte Berechtigungen, bei jedem Aufruf neu geprüft.
+  API-Schlüssel funktionieren an `/mcp` ebenfalls.
+- **Einstellungen → Profil und Sicherheit → Verbundene Anwendungen:**
+  eigene Zugänge ansehen und widerrufen; Inhaber und Administration sehen und
+  widerrufen alle Zugänge der Organisation. REST: `GET`/`DELETE
+  /api/v1/oauth-grants` (nur Sitzung).
+- Handbuch [Kapitel 19](docs/handbuch/19-ki-assistenten-mcp.md); öffentlich
+  nötige Pfade und nginx-Beispiel in Kapitel 11 ergänzt.
+
 ### Geändert
+
+- Datenbankmigration 7 (`oauth_mcp`): Tabellen für OAuth-Clients, -Codes,
+  -Zugänge und -Tokens.
+- Unbekannte Pfade unter `/oauth/`, `/mcp` und `/.well-known/` liefern 404
+  statt der Oberfläche.
 
 - Abhängigkeiten aktualisiert: Laufzeit-Image auf **Node 26**, Gotenberg 9.6.0,
   Caddy 2.11.9, Mailpit 1.34 (Tests); **pkijs 4 und asn1js 4** (nur gemeinsam

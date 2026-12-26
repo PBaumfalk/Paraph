@@ -234,6 +234,12 @@ Diese Werte werden nur gelesen. Einstellungen → „Siegel und Signaturstufen�
 
 Einzelheiten: [Kapitel 13](13-sicherung-und-updates.md).
 
+## KI-Assistenten (MCP)
+
+| Variable | Standard | Zweck |
+|---|---|---|
+| `MCP_ENABLED` | aus | Schaltet den MCP-Server unter `<APP_URL>/mcp` und den zugehörigen OAuth-Autorisierungsserver ein (`/oauth/…`, `/.well-known/oauth-…`). KI-Assistenten wie Claude verbinden sich damit als Connector, mit den Rechten der angemeldeten Person; schreiben dürfen sie nur Entwürfe. Aus: Alle diese Pfade antworten mit 404. Einzelheiten, öffentlich nötige Pfade und Sicherheitsmodell: [Kapitel 19](19-ki-assistenten-mcp.md). |
+
 ## Monitoring
 
 | Variable | Standard | Zweck |

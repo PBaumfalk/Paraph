@@ -123,6 +123,8 @@ Jede Funktion von Paraph mit der nötigen Rolle oder Voraussetzung, der Stelle i
 | Links aus der Fachsoftware übergeben | API-Schlüssel | `notify: false`, `…/recipients/{rid}/link` | [Kap. 10](10-anbindung-api-webhooks.md#links-aus-der-fachsoftware-selbst-übergeben) |
 | Webhooks mit Signatur und Wiederholung | Inhaber, Administration | Einstellungen → API und Webhooks | [Kap. 10](10-anbindung-api-webhooks.md#webhooks-empfangen) |
 | Beispiele für n8n und Make | – | – | [Kap. 10](10-anbindung-api-webhooks.md#beispiele-für-n8n-und-make) |
+| KI-Assistenten (Claude) per MCP: lesen, herunterladen, Entwürfe anlegen | *optional*: `MCP_ENABLED`; Rechte der angemeldeten Person | `/mcp`, Connector in Claude | [Kap. 19](19-ki-assistenten-mcp.md) |
+| Verbundene Anwendungen ansehen und widerrufen | alle (eigene); Inhaber, Administration (alle der Organisation) | Einstellungen → Profil und Sicherheit „Verbundene Anwendungen“ | [Kap. 19](19-ki-assistenten-mcp.md#verbundene-anwendungen-verwalten) |
 
 ## Betrieb
 

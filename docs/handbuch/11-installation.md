@@ -291,6 +291,19 @@ Unterzeichnende und andere Beteiligte rufen Paraph ohne Anmeldung auf. Diese Pfa
 
 Die Seiten `/s/`, `/embed/s/`, `/f/` und `/verify` liefert Paraph als dieselbe Oberfläche aus (`index.html`); dafür ist kein weiterer Pfad nötig.
 
+### Für KI-Assistenten nötige Pfade (nur mit `MCP_ENABLED`)
+
+Wer KI-Assistenten wie Claude als Connector anbindet ([Kapitel 19](19-ki-assistenten-mcp.md)), muss zusätzlich diese Pfade öffentlich machen; Claude ruft sie aus dem Internet auf (geprüft in `src/server/routes/mcp.ts` und `oauth.ts`):
+
+| Pfad | Wer braucht ihn |
+|---|---|
+| `/mcp` | MCP-Server (nur `POST` mit Bearer-Token) |
+| `/oauth/…` | Registrierung, Anmeldung mit Zustimmungsseite, Token, Widerruf |
+| `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` | Metadaten für die Anmeldung |
+| `/api/auth/oidc/…` | Anmeldung per SSO (Start und Rücksprung) |
+
+Ohne SSO, oder wenn Personen in Paraph zusätzlich Zwei-Faktor nutzen, braucht die Anmeldung außerdem `/login`, `/assets/…`, `/favicon.svg`, `/api/auth/state`, `/api/auth/login` und `/api/auth/mfa`.
+
 ### Nur für die Organisation nötige Pfade
 
 Alle übrigen Pfade braucht nur das Team. Dazu gehören `/`, `/login`, `/setup`, `/envelopes/…`, `/templates`, `/forms`, `/activity`, `/settings/…`, `/api/auth/…` (Anmeldung, auch der OIDC-Rücksprung `/api/auth/oidc/callback`), `/api/v1/…` (Oberfläche, REST-API, Live-Strom `/api/v1/events`) und `/docs/api`. Einladungen und Passwort-Rücksetzungen verlinken auf `/invite/<Token>` und `/reset/<Token>`; diese Pfade müssen für neue Teammitglieder erreichbar sein, wo immer sie die E-Mail öffnen. `/metrics` braucht nur Ihr Monitoring (siehe [Kapitel 12](12-konfiguration.md#monitoring)).
@@ -311,6 +324,11 @@ map $uri $paraph_oeffentlich {
     ~^/api/(sign|public)/     1;
     ~^/assets/                1;
     /favicon.svg              1;
+    # nur mit MCP_ENABLED (KI-Assistenten, Kapitel 19):
+    /mcp                      1;
+    ~^/oauth/                 1;
+    ~^/\.well-known/oauth-    1;
+    ~^/api/auth/oidc/         1;
 }
 map "$paraph_oeffentlich$paraph_intern" $paraph_erlaubt {
     "00"    0;
@@ -321,7 +339,7 @@ map "$paraph_oeffentlich$paraph_intern" $paraph_erlaubt {
 if ($paraph_erlaubt = 0) { return 403; }
 ```
 
-Externe Werkzeuge, die die REST-API nutzen (z. B. n8n oder Make in der Cloud), brauchen dann eine eigene Freigabe für `/api/v1/`.
+Externe Werkzeuge, die die REST-API nutzen (z. B. n8n oder Make in der Cloud), brauchen dann eine eigene Freigabe für `/api/v1/`. Die vier Zeilen für KI-Assistenten entfallen, wenn `MCP_ENABLED` aus ist.
 
 ### Ausgehende Verbindungen
 
