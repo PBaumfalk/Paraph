@@ -9,13 +9,40 @@ import type { Ctx } from '../context.js';
 import type { Principal } from '../domain/authz.js';
 import { principalFromApiKey } from '../domain/users.js';
 import { principalFromAccessToken } from '../domain/oauth.js';
-import { createMcpServer } from '../mcp/tools.js';
+import { createMcpServer, MCP_MAX_FILE } from '../mcp/tools.js';
 
 /** Größter Körper: eine Datei in Base64 (4/3) plus JSON-RPC-Hülle und Felder. */
 export function mcpBodyLimit(maxUploadBytes: number) {
   return Math.ceil((maxUploadBytes * 4) / 3) + 1024 * 1024;
 }
 /** Anfragen je Minute: mit gültigem Token je Zugang bzw. API-Schlüssel, ohne je IP. */
+/** Größte Antwort: eine Datei bis MCP_MAX_FILE in Base64 plus Hülle. Werkzeuge bleiben darunter; dies ist das Sicherheitsnetz. */
+export const MCP_MAX_RESPONSE = Math.ceil((MCP_MAX_FILE * 4) / 3) + 1024 * 1024;
+
+/**
+ * Zählt die Bytes, die der Transport schreibt, und bricht die Verbindung ab, sobald `cap` überschritten würde.
+ * Der Status ist dann schon gesendet; ein abgeschnittenes JSON ist für den Client als Fehler erkennbar.
+ */
+export function limitResponse(raw: { write: (...a: any[]) => any; end: (...a: any[]) => any; destroy: (e?: Error) => any }, cap: number, onExceed: () => void) {
+  let sent = 0;
+  const size = (c: unknown) => (typeof c === 'string' ? Buffer.byteLength(c) : c instanceof Uint8Array ? c.length : 0);
+  const write = raw.write.bind(raw);
+  const end = raw.end.bind(raw);
+  const over = () => {
+    onExceed();
+    raw.destroy();
+  };
+  raw.write = (chunk: unknown, ...rest: any[]) => {
+    sent += size(chunk);
+    if (sent > cap) return (over(), false);
+    return write(chunk, ...rest);
+  };
+  raw.end = (chunk?: unknown, ...rest: any[]) => {
+    if (typeof chunk !== 'function') sent += size(chunk);
+    if (sent > cap) return (over(), raw);
+    return end(chunk, ...rest);
+  };
+}
 export const MCP_RATE_AUTHED = 120;
 export const MCP_RATE_ANON = 20;
 
@@ -68,6 +95,11 @@ export function mcpRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/mcp', { bodyLimit: mcpBodyLimit(ctx.cfg.maxUploadBytes), onRequest: authenticateEarly, preParsing: rejectAnonymous, config: { rateLimit: rate } }, async (req, reply) => {
     const pr = req.mcpAuth?.principal;
     if (!pr) return unauthorized(reply);
+    // Keine JSON-RPC-Batches (seit MCP 2025-06-18 entfernt): sonst wären bis zu 100 Werkzeugaufrufe eine Anfrage –
+    // am Rate-Limit vorbei und mit bis zu 100 Dateien in einer Antwort
+    if (Array.isArray(req.body)) {
+      return reply.code(400).header('cache-control', 'no-store').send({ jsonrpc: '2.0', error: { code: -32600, message: 'Batch-Anfragen werden nicht unterstützt: eine JSON-RPC-Nachricht je Anfrage.' }, id: null });
+    }
     req.principal = pr;
     const server = createMcpServer(ctx, pr);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -76,6 +108,7 @@ export function mcpRoutes(app: FastifyInstance, ctx: Ctx) {
     reply.raw.setHeader('cache-control', 'no-store');
     reply.raw.setHeader('x-content-type-options', 'nosniff');
     reply.raw.setHeader('referrer-policy', 'no-referrer');
+    limitResponse(reply.raw as any, MCP_MAX_RESPONSE, () => ctx.log.warn({ principal: pr.kind }, 'MCP-Antwort zu groß, Verbindung abgebrochen'));
     reply.raw.on('close', () => {
       void transport.close();
       void server.close();

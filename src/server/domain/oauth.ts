@@ -356,8 +356,10 @@ export function refresh(ctx: Ctx, p: { refresh_token?: string; client_id?: strin
     if (row.rotated_at) {
       // Wiederholung kurz nach der Rotation (Antwort ging im Netz verloren): dasselbe Nachfolger-Paar, solange dessen
       // Refresh-Token noch unbenutzt ist. Danach gilt jede Wiederverwendung als Diebstahl: Zugang widerrufen.
-      const retry = t - new Date(row.rotated_at).getTime() <= REFRESH_GRACE_MS && row.successor_enc ? successorPair(ctx, hash, row.successor_enc, t) : null;
+      const inGrace = t - new Date(row.rotated_at).getTime() <= REFRESH_GRACE_MS;
+      const retry = inGrace && row.successor_enc ? successorPair(ctx, hash, row.successor_enc, t) : null;
       if (retry) return { ok: true, tokens: retry };
+      if (row.successor_enc) ctx.db.prepare('UPDATE oauth_tokens SET successor_enc = NULL WHERE token_hash = ?').run(hash);
       return { ok: false, error: new OAuthError('invalid_grant', 'Refresh-Token bereits benutzt'), revoke: { grantId: grant.id, orgId: grant.org_id, userId: grant.user_id, reason: 'refresh_reuse' } };
     }
     if (new Date(row.expires_at).getTime() <= t) return bad('invalid_grant', 'Refresh-Token abgelaufen');
@@ -411,6 +413,8 @@ export function principalFromAccessToken(ctx: Ctx, token: string): Principal | n
   const m = membership(ctx, row.user_id, row.org_id);
   if (!m) return null;
   if (!row.last_used_at || now.getTime() - new Date(row.last_used_at).getTime() > 60_000) ctx.db.prepare('UPDATE oauth_grants SET last_used_at = ? WHERE id = ?').run(now.toISOString(), row.id);
+  // Der Client benutzt ein Zugriffstoken, hat sein Paar also erhalten: keine Kulanz-Wiederholung mehr nötig
+  ctx.db.prepare('UPDATE oauth_tokens SET successor_enc = NULL WHERE grant_id = ? AND successor_enc IS NOT NULL').run(row.id);
   return {
     kind: 'user',
     userId: row.user_id,

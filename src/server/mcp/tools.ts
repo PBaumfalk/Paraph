@@ -320,7 +320,8 @@ export function createMcpServer(ctx: Ctx, pr: Principal): McpServer {
         'documents [{name, file_base64}] (PDF, Base64), recipients [{ref, name, email, kind (signer | approver | viewer | witness …), routing_order, auth_method}], ' +
         'fields [{type (signature, initials, date, text …), recipient (ref des Empfängers), document (Index ab 0), page (ab 0), x, y, w, h (Anteile 0–1 der Seite)} ' +
         'oder statt der Position anchor {text, offset_x, offset_y, width, height} in pt relativ zu einem Text im Dokument]. ' +
-        'Ohne Felder legt der Mensch sie in Paraph fest. Die Antwort enthält ui_url zum Prüfen und Versenden in Paraph.',
+        'Ohne Felder legt der Mensch sie in Paraph fest. Die Antwort enthält ui_url zum Prüfen und Versenden in Paraph. ' +
+        'Die Größe einer Anfrage ist begrenzt (etwa eine Datei bis zur Upload-Grenze der Instanz): mehrere große PDFs daher mit dem ersten Dokument anlegen und die weiteren einzeln mit dokument_hinzufuegen anhängen.',
       inputSchema: DraftCreate.shape,
     },
     async (args) => {

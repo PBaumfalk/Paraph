@@ -8,6 +8,7 @@ import { Client, lastMail, setupAdmin, startTestServer, type TestServer } from '
 import { makePdf } from './helpers/pdfs.js';
 import { cleanupOAuth } from '../src/server/domain/oauth.js';
 import { safeNextPath } from '../src/server/routes/auth.js';
+import { limitResponse, MCP_MAX_RESPONSE } from '../src/server/routes/mcp.js';
 
 const APP = 'http://paraph.test';
 const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
@@ -251,12 +252,13 @@ describe('OAuth: Tokens', () => {
     expect(r1.statusCode).toBe(200);
     const t1 = r1.json();
     expect(t1.refresh_token).not.toBe(tokens.refresh_token);
-    expect(await mcpStatus(t1.access_token)).toBe(200);
     // Wiederholung innerhalb der Kulanzzeit (Antwort ging verloren): dasselbe Nachfolger-Paar, kein Widerruf
     const retry = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId });
     expect(retry.statusCode).toBe(200);
     expect([retry.json().access_token, retry.json().refresh_token]).toEqual([t1.access_token, t1.refresh_token]);
     expect(await mcpStatus(t1.access_token)).toBe(200);
+    // Sobald das neue Zugriffstoken benutzt wurde, liegt kein versiegeltes Paar mehr vor
+    expect((s.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_tokens WHERE successor_enc IS NOT NULL').get() as any).n).toBe(0);
     // Nach der Kulanzzeit: Diebstahl annehmen, ganzer Zugang weg
     const real = s.ctx.now;
     s.ctx.now = () => new Date(Date.now() + 31_000);
@@ -715,5 +717,62 @@ describe('Sicherheitsprüfung: entwurf_aendern ist atomar', () => {
     expect(JSON.parse(text(r)).error).toBe('phone_required');
     expect((s.ctx.db.prepare('SELECT title FROM envelopes WHERE id = ?').get(id) as any).title).toBe('Alt');
     await client.close();
+  });
+});
+
+describe('Sicherheitsprüfung (zweite Runde)', () => {
+  it('Kulanz-Wiederholung erst nach allen Prüfungen; nach Nutzung des Nachfolgers widerruft sie', async () => {
+    const m = await member('grace@test.example', 'member');
+    const g = await grant(m);
+    const t1 = (await token({ grant_type: 'refresh_token', refresh_token: g.tokens.refresh_token, client_id: g.clientId })).json();
+    const id = (s.ctx.db.prepare(`SELECT id FROM users WHERE email = 'grace@test.example'`).get() as any).id;
+    s.ctx.db.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').run(new Date().toISOString(), id);
+    const blocked = await token({ grant_type: 'refresh_token', refresh_token: g.tokens.refresh_token, client_id: g.clientId });
+    expect([blocked.statusCode, blocked.json().error, blocked.json().access_token]).toEqual([400, 'invalid_grant', undefined]);
+    s.ctx.db.prepare('UPDATE users SET disabled_at = NULL WHERE id = ?').run(id);
+    // Zugriffstoken des Nachfolgers benutzt → die Wiederholung gilt als Wiederverwendung
+    expect(await mcpStatus(t1.access_token)).toBe(200);
+    const reuse = await token({ grant_type: 'refresh_token', refresh_token: g.tokens.refresh_token, client_id: g.clientId });
+    expect(reuse.json().error).toBe('invalid_grant');
+    expect(await mcpStatus(t1.access_token)).toBe(401);
+  });
+
+  it('paralleles Einlösen eines Codes: höchstens ein Erfolg, die Wiederholung widerruft den Zugang', async () => {
+    const clientId = await register();
+    const { verifier, challenge } = pkce();
+    const code = (await authorize(admin, clientId, challenge)).searchParams.get('code')!;
+    const body = form({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id: clientId, code_verifier: verifier });
+    const results = await Promise.all(Array.from({ length: 5 }, () => fetch(`${base}/oauth/token`, { method: 'POST', headers: FORM, body }).then(async (r) => ({ status: r.status, json: (await r.json()) as any }))));
+    const ok = results.filter((r) => r.status === 200);
+    expect(ok).toHaveLength(1);
+    expect(results.filter((r) => r.json.error === 'invalid_grant')).toHaveLength(4);
+    expect(await mcpStatus(ok[0].json.access_token)).toBe(401);
+    expect((s.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_grants WHERE revoked_at IS NULL').get() as any).n).toBe(0);
+  });
+
+  it('JSON-RPC-Batches werden abgewiesen', async () => {
+    const { tokens } = await grant();
+    const batch = Array.from({ length: 3 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'tools/list' }));
+    const r = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${tokens.access_token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(batch) });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as any).error.code).toBe(-32600);
+    expect(await mcpStatus(tokens.access_token)).toBe(200);
+  });
+
+  it('Antwortgrenze: Verbindung wird abgebrochen, sobald die Grenze überschritten würde', () => {
+    const written: unknown[] = [];
+    let destroyed = false;
+    let exceeded = 0;
+    const raw = { write: (c: unknown) => (written.push(c), true), end: (c?: unknown) => (written.push(c), raw), destroy: () => (destroyed = true) };
+    limitResponse(raw, 10, () => exceeded++);
+    raw.write('12345');
+    raw.end(Buffer.from('678901'));
+    expect([written, destroyed, exceeded]).toEqual([['12345'], true, 1]);
+    const ok = { write: (c: unknown) => (written.push(c), true), end: (c?: unknown) => (written.push(c), ok), destroy: () => (destroyed = true) };
+    written.length = 0;
+    limitResponse(ok, 10, () => exceeded++);
+    ok.end('1234567890');
+    expect(written).toEqual(['1234567890']);
+    expect(MCP_MAX_RESPONSE).toBeGreaterThan(10 * 1024 * 1024);
   });
 });

@@ -30,8 +30,9 @@ Konfiguration zwischen Versionen ändern; `update.sh` migriert die Daten.
   `MCP_REDIRECT_URIS` (ab Werk die von Claude) und von `localhost`.
   Passwortänderung und -rücksetzung, „Alle anderen Geräte abmelden“, Sperre,
   Zwei-Faktor-Rücksetzung und Entfernen aus der Organisation beenden alle
-  Zugänge der Person. `/mcp` prüft das Token vor dem Lesen der Anfrage und
-  begrenzt Anfragen ohne gültiges Token je IP.
+  Zugänge der Person. `/mcp` prüft das Token vor dem Lesen der Anfrage,
+  begrenzt Anfragen ohne gültiges Token je IP, weist JSON-RPC-Batches ab und
+  begrenzt die Antwortgröße.
 - **Einstellungen → Profil und Sicherheit → Verbundene Anwendungen:**
   eigene Zugänge ansehen und widerrufen; Inhaber und Administration sehen und
   widerrufen alle Zugänge der Organisation. REST: `GET`/`DELETE
